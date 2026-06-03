@@ -1,0 +1,31 @@
+use pinocchio::{entrypoint, error::ProgramError, AccountView, Address, ProgramResult};
+
+pub mod constants;
+pub mod errors;
+pub mod helpers;
+pub mod intent_hash;
+pub mod instructions;
+
+use crate::instructions::execute::execute;
+use crate::instructions::refund::refund;
+
+entrypoint!(process_instruction);
+
+pub fn process_instruction(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    instruction_data: &[u8],
+) -> ProgramResult {
+    if instruction_data.is_empty() {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+
+    let variant = instruction_data[0];
+    let rest = &instruction_data[1..];
+
+    match variant {
+        0 => execute(program_id, accounts, rest),
+        1 => refund(program_id, accounts, rest),
+        _ => Err(ProgramError::InvalidInstructionData),
+    }
+}

@@ -1,0 +1,6 @@
+[toolchain]
+# pinocchio 0.11.x requires Rust >= 1.89; mollusk-svm 0.13 (agave 4.x) needs a
+# recent host compiler too. This pin only applies to cargo commands run inside
+# this folder, so other projects keep their own toolchains.
+channel = "1.89.0"
+components = ["rustfmt", "clippy"]
