@@ -356,12 +356,19 @@ fn execute_sol_multi_leg_multi_cpi_happy_path_succeeds() {
         &[0, 0],
     );
 
-    let cpi_ix_data = system_transfer_ix_data(0);
+    // Fund the PDA with `rent_min` and split it across both legs so it is fully
+    // drained to 0 by the time the post-CPI check runs (mirrors the native-SOL
+    // input flow where the whole PDA balance is consumed by the swap CPIs).
+    let rent_min = Rent::default().minimum_balance(0);
+    let leg_a_amount = rent_min / 2;
+    let leg_b_amount = rent_min - leg_a_amount;
+    let cpi_ix_data_a = system_transfer_ix_data(leg_a_amount);
+    let cpi_ix_data_b = system_transfer_ix_data(leg_b_amount);
     let data = execute_data_with_mins(
         &[0, 0],
         &[
-            cpi_block(3, &[(1, 0b11)], &cpi_ix_data),
-            cpi_block(3, &[(1, 0b11)], &cpi_ix_data),
+            cpi_block(3, &[(1, 0b11)], &cpi_ix_data_a),
+            cpi_block(3, &[(1, 0b11)], &cpi_ix_data_b),
         ],
     );
     let instruction = Instruction::new_with_bytes(
@@ -383,7 +390,6 @@ fn execute_sol_multi_leg_multi_cpi_happy_path_succeeds() {
         ],
     );
 
-    let rent_min = Rent::default().minimum_balance(0);
     let mut pda_account = empty_account();
     pda_account.lamports = rent_min;
 
@@ -400,6 +406,163 @@ fn execute_sol_multi_leg_multi_cpi_happy_path_succeeds() {
     ];
     let result = mollusk.process_instruction(&instruction, &accounts);
     assert!(result.program_result.is_ok());
+}
+
+#[test]
+fn execute_sol_output_sweep_credits_recipient() {
+    // Native-SOL output (single System-owned destination): the swap CPIs leave the
+    // positive-slippage surplus on the PDA (modelled here as the whole `rent_min`, with
+    // the swap leg transferring 0). Step 6b must sweep that residual to the recipient so
+    // it meets its min and the PDA drains to 0. Pre-sweep this would have tripped both
+    // `MinAmountNotMet` (delta 0 < min) and the drain check.
+    let program_id = Pubkey::new_unique();
+    let mollusk = Mollusk::new(&program_id, "intent_factory");
+    let executor = Pubkey::new_unique();
+    let funder = Pubkey::new_unique();
+    let destination = Pubkey::new_unique();
+    let rent_min = Rent::default().minimum_balance(0);
+    let pda = derive_intent_pda(
+        &program_id,
+        &funder,
+        &solana_sdk_ids::system_program::ID,
+        EXECUTE_AMOUNT_IN,
+        &EXECUTE_SALT,
+        &executor,
+        &[destination],
+        &[rent_min],
+    );
+    let cpi_ix_data = system_transfer_ix_data(0);
+    let instruction = Instruction::new_with_bytes(
+        program_id,
+        &execute_data_with_mins(&[rent_min], &[cpi_block(3, &[(1, 0b11)], &cpi_ix_data)]),
+        vec![
+            AccountMeta::new_readonly(executor, true),
+            AccountMeta::new(pda, false),
+            AccountMeta::new_readonly(funder, false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+            AccountMeta::new(destination, false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+            AccountMeta::new(pda, false),
+            AccountMeta::new(destination, false),
+        ],
+    );
+    let mut pda_account = empty_account();
+    pda_account.lamports = rent_min;
+    let destination_start = empty_account().lamports;
+    let accounts = vec![
+        (executor, empty_account()),
+        (pda, pda_account),
+        (funder, empty_account()),
+        (
+            solana_sdk_ids::system_program::ID,
+            executable_system_program_account(),
+        ),
+        (destination, empty_account()),
+    ];
+    let result = mollusk.process_instruction(&instruction, &accounts);
+    assert!(result.program_result.is_ok());
+
+    let lamports_of = |key: &Pubkey| {
+        result
+            .resulting_accounts
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, a)| a.lamports)
+            .expect("account present in result")
+    };
+    // PDA fully drained; recipient credited the entire residual via the sweep.
+    assert_eq!(lamports_of(&pda), 0);
+    assert_eq!(lamports_of(&destination), destination_start + rent_min);
+}
+
+#[test]
+fn execute_sol_output_sweep_targets_largest_inflow_destination() {
+    // Multiple System-owned destinations (e.g. swap output + a native fee): the sweep must
+    // credit the surplus to the destination that *received the most this tx*, not the one
+    // with the largest absolute balance. The fee wallet starts rich but gets a small inflow,
+    // while the swap recipient starts at the default but gets a larger inflow; the residual
+    // must land on the swap recipient.
+    let program_id = Pubkey::new_unique();
+    let mollusk = Mollusk::new(&program_id, "intent_factory");
+    let executor = Pubkey::new_unique();
+    let funder = Pubkey::new_unique();
+    let fee_dest = Pubkey::new_unique();
+    let swap_dest = Pubkey::new_unique();
+    let rent_min = Rent::default().minimum_balance(0);
+    let pda = derive_intent_pda(
+        &program_id,
+        &funder,
+        &solana_sdk_ids::system_program::ID,
+        EXECUTE_AMOUNT_IN,
+        &EXECUTE_SALT,
+        &executor,
+        &[fee_dest, swap_dest],
+        &[0, 0],
+    );
+
+    let fee_inflow: u64 = 100_000;
+    let swap_inflow: u64 = 300_000;
+    let residual = rent_min - fee_inflow - swap_inflow;
+    let data = execute_data_with_mins(
+        &[0, 0],
+        &[
+            cpi_block(3, &[(1, 0b11)], &system_transfer_ix_data(fee_inflow)),
+            cpi_block(3, &[(1, 0b11)], &system_transfer_ix_data(swap_inflow)),
+        ],
+    );
+    let instruction = Instruction::new_with_bytes(
+        program_id,
+        &data,
+        vec![
+            AccountMeta::new_readonly(executor, true),
+            AccountMeta::new(pda, false),
+            AccountMeta::new_readonly(funder, false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+            AccountMeta::new(fee_dest, false),
+            AccountMeta::new(swap_dest, false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+            AccountMeta::new(pda, false),
+            AccountMeta::new(fee_dest, false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+            AccountMeta::new(pda, false),
+            AccountMeta::new(swap_dest, false),
+        ],
+    );
+
+    let mut pda_account = empty_account();
+    pda_account.lamports = rent_min;
+    // Fee wallet starts rich; swap recipient starts at the default. By absolute balance the
+    // fee wallet is larger, so a correct sweep must key off inflow, not balance.
+    let fee_start: u64 = 10_000_000;
+    let mut fee_account = empty_account();
+    fee_account.lamports = fee_start;
+    let swap_start = empty_account().lamports;
+    let accounts = vec![
+        (executor, empty_account()),
+        (pda, pda_account),
+        (funder, empty_account()),
+        (
+            solana_sdk_ids::system_program::ID,
+            executable_system_program_account(),
+        ),
+        (fee_dest, fee_account),
+        (swap_dest, empty_account()),
+    ];
+    let result = mollusk.process_instruction(&instruction, &accounts);
+    assert!(result.program_result.is_ok());
+
+    let lamports_of = |key: &Pubkey| {
+        result
+            .resulting_accounts
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, a)| a.lamports)
+            .expect("account present in result")
+    };
+    // PDA drained; fee dest got only its inflow; swap dest (largest inflow) got inflow + surplus.
+    assert_eq!(lamports_of(&pda), 0);
+    assert_eq!(lamports_of(&fee_dest), fee_start + fee_inflow);
+    assert_eq!(lamports_of(&swap_dest), swap_start + swap_inflow + residual);
 }
 
 #[test]
@@ -420,7 +583,10 @@ fn execute_sol_replay_after_success_fails() {
         &[0],
     );
 
-    let cpi_ix_data = system_transfer_ix_data(0);
+    // Fund the PDA with `rent_min` and transfer the whole balance out in the
+    // single leg so the PDA is drained to 0 (native-SOL input flow).
+    let rent_min = Rent::default().minimum_balance(0);
+    let cpi_ix_data = system_transfer_ix_data(rent_min);
     let instruction = Instruction::new_with_bytes(
         program_id,
         &execute_data_with_mins(&[0], &[cpi_block(3, &[(1, 0b11)], &cpi_ix_data)]),
@@ -436,7 +602,6 @@ fn execute_sol_replay_after_success_fails() {
         ],
     );
 
-    let rent_min = Rent::default().minimum_balance(0);
     let mut pda_account = empty_account();
     pda_account.lamports = rent_min;
     let accounts = vec![
@@ -462,6 +627,12 @@ fn execute_rejects_min_amount_not_met() {
     let executor = Pubkey::new_unique();
     let funder = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
+    let rent_min = Rent::default().minimum_balance(0);
+    // Native-SOL output: the step-6b sweep credits the System-owned destination with the
+    // PDA's entire residual (here `rent_min`), so a transfer min set just above the full
+    // PDA balance can never be met. This exercises `MinAmountNotMet` rather than the drain
+    // check (which the sweep clears by draining the PDA to 0).
+    let transfer_min = rent_min + 1;
     let pda = derive_intent_pda(
         &program_id,
         &funder,
@@ -470,12 +641,12 @@ fn execute_rejects_min_amount_not_met() {
         &EXECUTE_SALT,
         &executor,
         &[destination],
-        &[1],
+        &[transfer_min],
     );
     let cpi_ix_data = system_transfer_ix_data(0);
     let instruction = Instruction::new_with_bytes(
         program_id,
-        &execute_data_with_mins(&[1], &[cpi_block(3, &[(1, 0b11)], &cpi_ix_data)]),
+        &execute_data_with_mins(&[transfer_min], &[cpi_block(3, &[(1, 0b11)], &cpi_ix_data)]),
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(pda, false),
@@ -487,7 +658,6 @@ fn execute_rejects_min_amount_not_met() {
             AccountMeta::new(destination, false),
         ],
     );
-    let rent_min = Rent::default().minimum_balance(0);
     let mut pda_account = empty_account();
     pda_account.lamports = rent_min;
     let accounts = vec![
@@ -511,6 +681,11 @@ fn execute_rejects_sol_source_pda_not_drained() {
     let executor = Pubkey::new_unique();
     let funder = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
+    // SPL output (token-account destination): the step-6b native-SOL sweep only targets
+    // System-owned destinations, so it is skipped here. With the PDA still holding lamports
+    // the swap CPIs did not consume, the strict drain check must fire (`SolSourcePdaNotDrained`).
+    let token_program = pinocchio_token::ID;
+    let mint = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
         &funder,
@@ -547,7 +722,7 @@ fn execute_rejects_sol_source_pda_not_drained() {
             solana_sdk_ids::system_program::ID,
             executable_system_program_account(),
         ),
-        (destination, empty_account()),
+        (destination, token_account(&funder, &mint, 0, &token_program)),
     ];
     let result = mollusk.process_instruction(&instruction, &accounts);
     assert!(result.program_result.is_err());

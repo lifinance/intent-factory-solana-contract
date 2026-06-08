@@ -2,7 +2,6 @@ use pinocchio::{
     cpi::{invoke_signed_with_slice, Seed, Signer},
     error::ProgramError,
     instruction::{InstructionAccount, InstructionView},
-    sysvars::{rent::Rent, Sysvar},
     AccountView, Address, ProgramResult,
 };
 
@@ -12,8 +11,8 @@ use crate::constants::{
 };
 use crate::errors::IntentSolverError;
 use crate::helpers::{
-    close_pda_ata, close_pda_sol, is_cpi_program_denied, read_spl_balance,
-    read_transfer_check_balance, read_u16_le, read_u64_le, verify_spl_source_ata,
+    close_pda_ata, is_cpi_program_denied, read_spl_balance,
+    read_transfer_check_balance, read_u16_le, read_u64_le, sweep_pda_sol, verify_spl_source_ata,
 };
 use crate::intent_hash::{hash_intent, INTENT_PDA_SEED};
 
@@ -244,6 +243,31 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
         return Err(ProgramError::InvalidInstructionData);
     }
 
+    // ---- 6b. Native-SOL output: sweep PDA residual to the swap recipient ------------------
+    if pda.lamports() != 0 {
+        let mut best_idx: Option<usize> = None;
+        let mut best_received: u64 = 0;
+        for i in 0..transfer_nb as usize {
+            let dest = accounts
+                .get(transfer_section_start + i)
+                .ok_or(IntentSolverError::NotEnoughAccounts)?;
+            if dest.owner() != &pinocchio_system::ID {
+                continue;
+            }
+            let received = dest.lamports().saturating_sub(pre_balances[i]);
+            if best_idx.is_none() || received > best_received {
+                best_idx = Some(i);
+                best_received = received;
+            }
+        }
+        if let Some(i) = best_idx {
+            let recipient = accounts
+                .get(transfer_section_start + i)
+                .ok_or(IntentSolverError::NotEnoughAccounts)?;
+            sweep_pda_sol(pda, recipient, &pda_signers)?;
+        }
+    }
+
     // ---- 7. Post-snapshot balances at transfer-check destinations -------------------------
     let mut post_balances = [0u64; MAX_TRANSFER_NB as usize];
     for (i, dest) in accounts
@@ -261,11 +285,10 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
         if read_spl_balance(pa)? != 0 {
             return Err(IntentSolverError::FromAtaNotEmpty.into());
         }
-    } else {
-        let rent_min = Rent::get()?.try_minimum_balance(0)?;
-        if pda.lamports() != rent_min {
-            return Err(IntentSolverError::SolSourcePdaNotDrained.into());
-        }
+    }
+
+    if pda.lamports() != 0 {
+        return Err(IntentSolverError::SolSourcePdaNotDrained.into());
     }
 
     for i in 0..transfer_nb as usize {
@@ -275,13 +298,11 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
         }
     }
 
-    // ---- 9. Cleanup (close SPL ATA or sweep SOL PDA) ------------------------------------
+    // ---- 9. Cleanup (close SPL ATA; for SOL, full lamports transferred in swap) ------------------------------------
     if from_is_spl {
         let tp = token_program_from.ok_or(IntentSolverError::NotEnoughAccounts)?;
         let pa = pda_ata.ok_or(IntentSolverError::NotEnoughAccounts)?;
         close_pda_ata(pda, pa, executor, tp, &pda_signers)?;
-    } else {
-        close_pda_sol(pda, executor, from_program, &pda_signers)?;
     }
 
     Ok(())

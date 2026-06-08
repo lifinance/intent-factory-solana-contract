@@ -117,16 +117,16 @@ pub fn read_transfer_check_balance(account: &AccountView) -> Result<u64, Program
     Ok(0)
 }
 
-pub fn close_pda_sol(
+pub fn sweep_pda_sol(
     pda: &AccountView,
     recipient: &AccountView,
-    system_program_account: &AccountView,
     pda_signers: &[Signer],
 ) -> ProgramResult {
-    if system_program_account.address() != &pinocchio_system::ID {
-        return Err(ProgramError::IncorrectProgramId);
-    }
     let amount = pda.lamports();
+    if amount == 0 {
+        return Ok(());
+    }
+
     pinocchio_system::instructions::Transfer {
         from: pda,
         to: recipient,

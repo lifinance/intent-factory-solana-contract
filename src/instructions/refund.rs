@@ -7,8 +7,8 @@ use pinocchio::{
 use crate::constants::MAX_TRANSFER_NB;
 use crate::errors::IntentSolverError;
 use crate::helpers::{
-    associated_token_address, close_pda_ata, close_pda_sol, create_ata_idempotent, read_address,
-    read_u64_le, transfer_pda_ata_all, verify_spl_source_ata,
+    associated_token_address, close_pda_ata, create_ata_idempotent, read_address,
+    read_u64_le, transfer_pda_ata_all, verify_spl_source_ata, sweep_pda_sol
 };
 use crate::intent_hash::{hash_intent, INTENT_PDA_SEED};
 
@@ -129,7 +129,7 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
         transfer_pda_ata_all(pda, pda_ata, funder_ata, from_program, &pda_signers)?;
         close_pda_ata(pda, pda_ata, executor, from_program, &pda_signers)?;
     } else {
-        close_pda_sol(pda, funder, from_program, &pda_signers)?;
+        sweep_pda_sol(pda, funder, &pda_signers)?;
     }
 
     Ok(())
