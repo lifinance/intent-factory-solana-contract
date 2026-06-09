@@ -64,7 +64,7 @@ For one `execute` instruction:
 
 `N_accounts = 4 + I_spl + T + Σ(acc_count_j)`
 
-- header `4` = `executor`, `pda`, `funder`, `from_program`
+- header `4` = `executor`, `pda`, `refund`, `from_program`
 - `I_spl = 1` for SPL (`pda_ata`), else `0` for SOL
 - `T` transfer-check destination accounts
 - each CPI contributes `acc_count_j` contiguous accounts (`0` index is inner callee program id)
@@ -118,9 +118,9 @@ Typical baseline (`T=1`):
 ### `refund` account-metas count
 
 - SOL path: `4` accounts
-  - `executor`, `pda`, `funder`, `from_program`
+  - `executor`, `pda`, `refund`, `from_program`
 - SPL path: `9` accounts
-  - SOL header `4` + `pda_ata`, `funder_ata`, `mint`, `system_program`, `associated_token_program`
+  - SOL header `4` + `pda_ata`, `refund_ata`, `mint`, `system_program`, `associated_token_program`
 
 `refund` does not carry CPI route bytes, so sizing is much more stable.
 

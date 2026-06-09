@@ -1,15 +1,13 @@
-# intent-factory (pinocchio)
+# intent-factory
 
-Solana program for intent-constrained execution from a PDA vault, built on
-[`pinocchio`](https://crates.io/crates/pinocchio) (zero-dependency, `no_std`,
-zero-copy).
+Solana program for intent-constrained execution from a PDA vault.
 
 It exposes two instructions:
 
 - `execute` (`variant = 0`): run one or more CPIs, enforce transfer outcomes, then close/sweep the source vault.
-- `refund` (`variant = 1`): return vault funds to the funder and close the vault path.
+- `refund` (`variant = 1`): return vault funds to the `refund` account and close the vault path.
 
-Built with `pinocchio` (no Anchor) and tested with
+Built with `pinocchio` and tested with
 [`mollusk-svm`](https://crates.io/crates/mollusk-svm).
 
 For transaction-byte sizing of the instructions, see [`SIZE.md`](./SIZE.md).
@@ -23,7 +21,7 @@ For transaction-byte sizing of the instructions, see [`SIZE.md`](./SIZE.md).
 | Variant | Instruction | File                          | Purpose                                                                     |
 | ------- | ----------- | ----------------------------- | --------------------------------------------------------------------------- |
 | `0`     | `execute`   | `src/instructions/execute.rs` | Run CPI route, enforce `min` deltas, require source drained, cleanup vault. |
-| `1`     | `refund`    | `src/instructions/refund.rs`  | Re-derive same intent PDA and return funds to funder.                       |
+| `1`     | `refund`    | `src/instructions/refund.rs`  | Re-derive same intent PDA and return funds to the `refund` account.         |
 
 The variant byte is the first byte of instruction data; `src/lib.rs` dispatches on it.
 
@@ -37,7 +35,7 @@ Both instructions bind to the same intent hash (see `src/intent_hash.rs`):
 
 Hashed fields:
 
-- `funder`
+- `refund`
 - `mint` (`SystemProgram` for SOL, or `ta.mint` from canonical source ATA for SPL)
 - `amount_in`
 - `salt`
@@ -101,7 +99,7 @@ Header:
 
 1. `executor` (signer, writable)
 2. `pda` (writable vault)
-3. `funder` (readonly)
+3. `refund` (readonly)
 4. `from_program` (`SystemProgram` or `spl_token` / `spl_token_2022`)
 
 SPL-only:
@@ -130,8 +128,8 @@ Then, in order:
 2. Parse account header and source type (SOL or SPL ATA source).
 3. Rebuild intent hash and verify PDA.
 4. Return funds:
-   - `SOL`: close/sweep PDA to `funder`
-   - `SPL`: ensure canonical `funder_ata`, create idempotently if needed, transfer full source ATA balance to `funder_ata`
+   - `SOL`: close/sweep PDA to `refund`
+   - `SPL`: ensure canonical `refund_ata`, create idempotently if needed, transfer full source ATA balance to `refund_ata`
 5. Cleanup:
    - `SPL`: close source ATA (rent recipient = `executor`)
 
@@ -152,13 +150,13 @@ Header:
 
 1. `executor` (signer)
 2. `pda` (writable)
-3. `funder` (SOL path writable; SPL path readonly owner of destination ATA)
+3. `refund` (SOL path writable; SPL path readonly owner of destination ATA)
 4. `from_program` (`SystemProgram` or `spl_token` / `spl_token_2022`)
 
 SPL-only tail:
 
 5. `pda_ata` (writable source ATA)
-6. `funder_ata` (writable destination ATA)
+6. `refund_ata` (writable destination ATA)
 7. `mint` (readonly)
 8. `system_program` (readonly, ATA create CPI)
 9. `associated_token_program` (readonly)
@@ -186,7 +184,7 @@ Custom errors (`ProgramError::Custom(N)`):
 | `13` | `WritableEscalationNotAllowed` | `execute`: unauthorized writable escalation                                    |
 | `14` | `SolSourcePdaNotDrained`       | `execute`: SOL PDA lamports after CPIs not equal to `Rent::minimum_balance(0)` |
 | `15` | `InvalidSourceAta`             | SPL source ATA is not canonical/valid for `(pda, mint, token_program)`         |
-| `16` | `InvalidDestinationAta`        | `refund`: destination ATA/mint mismatch for funder                             |
+| `16` | `InvalidDestinationAta`        | `refund`: destination ATA/mint mismatch for the `refund` account               |
 
 Code `7` is reserved.
 
@@ -208,8 +206,8 @@ Because PDA/ATA addresses are deterministic and public, third parties can send d
 
 This is a liveness/griefing tradeoff, not a direct fund-loss vector. Funds remain recoverable through `refund`:
 
-- SOL refund sweeps full current PDA lamports to funder.
-- SPL refund transfers full current source ATA token balance to `funder_ata` (source ATA close rent follows configured recipient policy).
+- SOL refund sweeps full current PDA lamports to the `refund` account.
+- SPL refund transfers full current source ATA token balance to `refund_ata` (source ATA close rent follows configured recipient policy).
 
 ---
 

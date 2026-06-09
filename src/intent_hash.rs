@@ -5,7 +5,7 @@ pub const INTENT_PDA_SEED: &[u8] = b"intent";
 pub const PREIMAGE_DOMAIN: &[u8] = b"isv1";
 
 pub fn hash_intent(
-    funder: &Address,
+    refund: &Address,
     mint: &Address,
     amount_in: u64,
     salt: &[u8; 32],
@@ -16,7 +16,7 @@ pub fn hash_intent(
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(PREIMAGE_DOMAIN);
-    hasher.update(funder.as_ref());
+    hasher.update(refund.as_ref());
     hasher.update(mint.as_ref());
     hasher.update(amount_in.to_le_bytes());
     hasher.update(salt.as_slice());

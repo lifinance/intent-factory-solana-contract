@@ -76,13 +76,13 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
         return Err(IntentSolverError::InvalidCpiCount.into());
     }
 
-    // ---- 2. Account list (executor, pda, funder, from_program, [pda_ata], checks, CPIs) ---
+    // ---- 2. Account list (executor, pda, refund, from_program, [pda_ata], checks, CPIs) ---
     let mut idx = 0usize;
     let executor = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
     idx += 1;
     let pda = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
     idx += 1;
-    let funder = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
+    let refund = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
     idx += 1;
     let from_program = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
     idx += 1;
@@ -123,7 +123,7 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
 
     // ---- 4. Intent hash, PDA verify, CPI signer seeds ------------------------------------
     let intent_hash = hash_intent(
-        funder.address(),
+        refund.address(),
         &mint_pubkey,
         amount_in,
         &salt,

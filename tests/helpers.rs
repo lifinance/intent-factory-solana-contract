@@ -26,7 +26,7 @@ pub const REFUND_SALT: [u8; 32] = [9u8; 32];
 
 pub fn derive_intent_pda(
     program_id: &Pubkey,
-    funder: &Pubkey,
+    refund: &Pubkey,
     mint: &Pubkey,
     amount_in: u64,
     salt: &[u8; 32],
@@ -37,7 +37,7 @@ pub fn derive_intent_pda(
     let transfer_nb = transfer_destinations.len() as u8;
     let mut hasher = Sha256::new();
     hasher.update(b"isv1");
-    hasher.update(funder.to_bytes());
+    hasher.update(refund.to_bytes());
     hasher.update(mint.to_bytes());
     hasher.update(amount_in.to_le_bytes());
     hasher.update(salt);
@@ -147,7 +147,7 @@ pub fn build_execute_instruction(
     program_id: Pubkey,
     executor: Pubkey,
     pda: Pubkey,
-    funder: Pubkey,
+    refund: Pubkey,
     destination: Pubkey,
     cpi_accounts: Vec<AccountMeta>,
     cpi_blocks: &[Vec<u8>],
@@ -155,7 +155,7 @@ pub fn build_execute_instruction(
     let mut metas = vec![
         AccountMeta::new_readonly(executor, true),
         AccountMeta::new(pda, false),
-        AccountMeta::new_readonly(funder, false),
+        AccountMeta::new_readonly(refund, false),
         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
         AccountMeta::new_readonly(destination, false),
     ];

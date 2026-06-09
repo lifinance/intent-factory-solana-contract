@@ -15,7 +15,7 @@ fn intent_factory_execute_does_not_panic_on_malformed_input() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let pda = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let from_program = solana_sdk_ids::system_program::ID;
 
     let instruction = Instruction::new_with_bytes(
@@ -24,14 +24,14 @@ fn intent_factory_execute_does_not_panic_on_malformed_input() {
         vec![
             AccountMeta::new_readonly(Pubkey::new_unique(), false), // executor (not signer)
             AccountMeta::new(pda, false),
-            AccountMeta::new(funder, false),
+            AccountMeta::new(refund, false),
             AccountMeta::new_readonly(from_program, false),
         ],
     );
     let accounts = vec![
         (instruction.accounts[0].pubkey, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (from_program, empty_account()),
     ];
 
@@ -63,7 +63,7 @@ fn execute_requires_executor_signature() {
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
     let pda = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let from_program = solana_sdk_ids::system_program::ID;
 
     let instruction = Instruction::new_with_bytes(
@@ -72,14 +72,14 @@ fn execute_requires_executor_signature() {
         vec![
             AccountMeta::new_readonly(executor, false), // not signer
             AccountMeta::new(pda, false),
-            AccountMeta::new(funder, false),
+            AccountMeta::new(refund, false),
             AccountMeta::new_readonly(from_program, false),
         ],
     );
     let accounts = vec![
         (executor, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (from_program, empty_account()),
     ];
 
@@ -132,11 +132,11 @@ fn execute_rejects_cpi_to_self() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -148,7 +148,7 @@ fn execute_rejects_cpi_to_self() {
         program_id,
         executor,
         pda,
-        funder,
+        refund,
         destination,
         vec![AccountMeta::new_readonly(program_id, false)],
         &[cpi_block(1, &[], &[])],
@@ -156,7 +156,7 @@ fn execute_rejects_cpi_to_self() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (solana_sdk_ids::system_program::ID, empty_account()),
         (destination, empty_account()),
         (program_id, empty_account()),
@@ -170,11 +170,11 @@ fn execute_rejects_denied_cpi_program() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -187,7 +187,7 @@ fn execute_rejects_denied_cpi_program() {
         program_id,
         executor,
         pda,
-        funder,
+        refund,
         destination,
         vec![AccountMeta::new_readonly(denied, false)],
         &[cpi_block(1, &[], &[])],
@@ -195,7 +195,7 @@ fn execute_rejects_denied_cpi_program() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (solana_sdk_ids::system_program::ID, empty_account()),
         (destination, empty_account()),
         (denied, empty_account()),
@@ -209,11 +209,11 @@ fn execute_rejects_invalid_cpi_account_spec() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -227,7 +227,7 @@ fn execute_rejects_invalid_cpi_account_spec() {
         program_id,
         executor,
         pda,
-        funder,
+        refund,
         destination,
         vec![
             AccountMeta::new_readonly(cpi_program, false),
@@ -238,7 +238,7 @@ fn execute_rejects_invalid_cpi_account_spec() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (solana_sdk_ids::system_program::ID, empty_account()),
         (destination, empty_account()),
         (cpi_program, empty_account()),
@@ -253,11 +253,11 @@ fn execute_rejects_inner_signer_escalation() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -271,7 +271,7 @@ fn execute_rejects_inner_signer_escalation() {
         program_id,
         executor,
         pda,
-        funder,
+        refund,
         destination,
         vec![
             AccountMeta::new_readonly(cpi_program, false),
@@ -282,7 +282,7 @@ fn execute_rejects_inner_signer_escalation() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (solana_sdk_ids::system_program::ID, empty_account()),
         (destination, empty_account()),
         (cpi_program, empty_account()),
@@ -297,11 +297,11 @@ fn execute_rejects_writable_escalation() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -315,7 +315,7 @@ fn execute_rejects_writable_escalation() {
         program_id,
         executor,
         pda,
-        funder,
+        refund,
         destination,
         vec![
             AccountMeta::new_readonly(cpi_program, false),
@@ -326,7 +326,7 @@ fn execute_rejects_writable_escalation() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (solana_sdk_ids::system_program::ID, empty_account()),
         (destination, empty_account()),
         (cpi_program, empty_account()),
@@ -341,13 +341,13 @@ fn execute_sol_multi_leg_multi_cpi_happy_path_succeeds() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination_a = Pubkey::new_unique();
     let destination_b = Pubkey::new_unique();
 
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -377,7 +377,7 @@ fn execute_sol_multi_leg_multi_cpi_happy_path_succeeds() {
         vec![
             AccountMeta::new(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new_readonly(funder, false),
+            AccountMeta::new_readonly(refund, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new(destination_a, false),
             AccountMeta::new(destination_b, false),
@@ -396,7 +396,7 @@ fn execute_sol_multi_leg_multi_cpi_happy_path_succeeds() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, pda_account),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (
             solana_sdk_ids::system_program::ID,
             executable_system_program_account(),
@@ -418,12 +418,12 @@ fn execute_sol_output_sweep_credits_recipient() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     let rent_min = Rent::default().minimum_balance(0);
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -438,7 +438,7 @@ fn execute_sol_output_sweep_credits_recipient() {
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new_readonly(funder, false),
+            AccountMeta::new_readonly(refund, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new(destination, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
@@ -452,7 +452,7 @@ fn execute_sol_output_sweep_credits_recipient() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, pda_account),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (
             solana_sdk_ids::system_program::ID,
             executable_system_program_account(),
@@ -485,13 +485,13 @@ fn execute_sol_output_sweep_targets_largest_inflow_destination() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let fee_dest = Pubkey::new_unique();
     let swap_dest = Pubkey::new_unique();
     let rent_min = Rent::default().minimum_balance(0);
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -516,7 +516,7 @@ fn execute_sol_output_sweep_targets_largest_inflow_destination() {
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new_readonly(funder, false),
+            AccountMeta::new_readonly(refund, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new(fee_dest, false),
             AccountMeta::new(swap_dest, false),
@@ -540,7 +540,7 @@ fn execute_sol_output_sweep_targets_largest_inflow_destination() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, pda_account),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (
             solana_sdk_ids::system_program::ID,
             executable_system_program_account(),
@@ -570,11 +570,11 @@ fn execute_sol_replay_after_success_fails() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -593,7 +593,7 @@ fn execute_sol_replay_after_success_fails() {
         vec![
             AccountMeta::new(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new_readonly(funder, false),
+            AccountMeta::new_readonly(refund, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new(destination, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
@@ -607,7 +607,7 @@ fn execute_sol_replay_after_success_fails() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, pda_account),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (
             solana_sdk_ids::system_program::ID,
             executable_system_program_account(),
@@ -625,7 +625,7 @@ fn execute_rejects_min_amount_not_met() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     let rent_min = Rent::default().minimum_balance(0);
     // Native-SOL output: the step-6b sweep credits the System-owned destination with the
@@ -635,7 +635,7 @@ fn execute_rejects_min_amount_not_met() {
     let transfer_min = rent_min + 1;
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -650,7 +650,7 @@ fn execute_rejects_min_amount_not_met() {
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new_readonly(funder, false),
+            AccountMeta::new_readonly(refund, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new(destination, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
@@ -663,7 +663,7 @@ fn execute_rejects_min_amount_not_met() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, pda_account),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (
             solana_sdk_ids::system_program::ID,
             executable_system_program_account(),
@@ -679,7 +679,7 @@ fn execute_rejects_sol_source_pda_not_drained() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     // SPL output (token-account destination): the step-6b native-SOL sweep only targets
     // System-owned destinations, so it is skipped here. With the PDA still holding lamports
@@ -688,7 +688,7 @@ fn execute_rejects_sol_source_pda_not_drained() {
     let mint = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -703,7 +703,7 @@ fn execute_rejects_sol_source_pda_not_drained() {
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new_readonly(funder, false),
+            AccountMeta::new_readonly(refund, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new(destination, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
@@ -717,12 +717,12 @@ fn execute_rejects_sol_source_pda_not_drained() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, pda_account),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (
             solana_sdk_ids::system_program::ID,
             executable_system_program_account(),
         ),
-        (destination, token_account(&funder, &mint, 0, &token_program)),
+        (destination, token_account(&refund, &mint, 0, &token_program)),
     ];
     let result = mollusk.process_instruction(&instruction, &accounts);
     assert!(result.program_result.is_err());
@@ -744,13 +744,13 @@ fn execute_rejects_from_ata_not_empty() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let mint = Pubkey::new_unique();
     let destination = Pubkey::new_unique();
     let token_program = pinocchio_token::ID;
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &mint,
         EXECUTE_AMOUNT_IN,
         &EXECUTE_SALT,
@@ -766,7 +766,7 @@ fn execute_rejects_from_ata_not_empty() {
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new_readonly(funder, false),
+            AccountMeta::new_readonly(refund, false),
             AccountMeta::new_readonly(token_program, false),
             AccountMeta::new_readonly(pda_ata, false),
             AccountMeta::new(destination, false),
@@ -781,7 +781,7 @@ fn execute_rejects_from_ata_not_empty() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, pda_account),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (token_program, empty_account()),
         (pda_ata, token_account(&pda, &mint, 1, &token_program)),
         (destination, empty_account()),

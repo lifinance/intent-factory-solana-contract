@@ -46,7 +46,7 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
     idx += 1;
     let pda = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
     idx += 1;
-    let funder = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
+    let refund = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
     idx += 1;
     let from_program = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
     idx += 1;
@@ -71,7 +71,7 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
 
     // ---- 4. Intent hash, PDA verify, CPI signer seeds ------------------------------------
     let intent_hash = hash_intent(
-        funder.address(),
+        refund.address(),
         &mint_pubkey,
         amount_in,
         &salt,
@@ -97,10 +97,10 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
     ];
     let pda_signers = [Signer::from(&pda_seed_arr)];
 
-    // ---- 5. Refund funds to funder, then close the vault ---------------------------------
+    // ---- 5. Refund funds to the `refund` account, then close the vault -------------------
     if from_is_spl {
         let pda_ata = pda_ata.ok_or(IntentSolverError::NotEnoughAccounts)?;
-        let funder_ata = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
+        let refund_ata = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
         idx += 1;
         let mint = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
         idx += 1;
@@ -111,25 +111,25 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
         if mint.address() != &mint_pubkey {
             return Err(IntentSolverError::InvalidDestinationAta.into());
         }
-        let expected_funder_ata =
-            associated_token_address(funder.address(), mint.address(), from_program.address());
-        if funder_ata.address() != &expected_funder_ata {
+        let expected_refund_ata =
+            associated_token_address(refund.address(), mint.address(), from_program.address());
+        if refund_ata.address() != &expected_refund_ata {
             return Err(IntentSolverError::InvalidDestinationAta.into());
         }
 
         create_ata_idempotent(
             executor,
-            funder_ata,
-            funder,
+            refund_ata,
+            refund,
             mint,
             system_program_account,
             from_program,
             ata_program,
         )?;
-        transfer_pda_ata_all(pda, pda_ata, funder_ata, from_program, &pda_signers)?;
+        transfer_pda_ata_all(pda, pda_ata, refund_ata, from_program, &pda_signers)?;
         close_pda_ata(pda, pda_ata, executor, from_program, &pda_signers)?;
     } else {
-        sweep_pda_sol(pda, funder, &pda_signers)?;
+        sweep_pda_sol(pda, refund, &pda_signers)?;
     }
 
     Ok(())

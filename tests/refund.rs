@@ -33,11 +33,11 @@ fn refund_requires_executor_signature() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let transfer_dest = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         REFUND_AMOUNT_IN,
         &REFUND_SALT,
@@ -60,14 +60,14 @@ fn refund_requires_executor_signature() {
         vec![
             AccountMeta::new_readonly(executor, false), // not signer
             AccountMeta::new(pda, false),
-            AccountMeta::new(funder, false),
+            AccountMeta::new(refund, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
         ],
     );
     let accounts = vec![
         (executor, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (solana_sdk_ids::system_program::ID, empty_account()),
     ];
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -79,11 +79,11 @@ fn refund_rejects_wrong_token_program() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let transfer_dest = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         REFUND_AMOUNT_IN,
         &REFUND_SALT,
@@ -107,14 +107,14 @@ fn refund_rejects_wrong_token_program() {
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new(funder, false),
+            AccountMeta::new(refund, false),
             AccountMeta::new_readonly(wrong_program, false),
         ],
     );
     let accounts = vec![
         (executor, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (wrong_program, empty_account()),
     ];
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -135,7 +135,7 @@ fn refund_rejects_pda_mismatch() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let transfer_dest = Pubkey::new_unique();
     let wrong_pda = Pubkey::new_unique();
     let instruction = Instruction::new_with_bytes(
@@ -153,14 +153,14 @@ fn refund_rejects_pda_mismatch() {
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(wrong_pda, false),
-            AccountMeta::new(funder, false),
+            AccountMeta::new(refund, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
         ],
     );
     let accounts = vec![
         (executor, empty_account()),
         (wrong_pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (solana_sdk_ids::system_program::ID, empty_account()),
     ];
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -173,11 +173,11 @@ fn refund_sol_happy_path_succeeds() {
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let transfer_dest = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &solana_sdk_ids::system_program::ID,
         REFUND_AMOUNT_IN,
         &REFUND_SALT,
@@ -201,7 +201,7 @@ fn refund_sol_happy_path_succeeds() {
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new(funder, false),
+            AccountMeta::new(refund, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
         ],
     );
@@ -211,7 +211,7 @@ fn refund_sol_happy_path_succeeds() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, pda_account),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (
             solana_sdk_ids::system_program::ID,
             executable_system_program_account(),
@@ -238,13 +238,13 @@ fn refund_rejects_invalid_destination_ata() {
     let mollusk = Mollusk::new(&program_id, "intent_factory");
 
     let executor = Pubkey::new_unique();
-    let funder = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
     let mint = Pubkey::new_unique();
     let token_program = pinocchio_token::ID;
     let transfer_dest = Pubkey::new_unique();
     let pda = derive_intent_pda(
         &program_id,
-        &funder,
+        &refund,
         &mint,
         REFUND_AMOUNT_IN,
         &REFUND_SALT,
@@ -253,7 +253,7 @@ fn refund_rejects_invalid_destination_ata() {
         &[0],
     );
     let pda_ata = derive_associated_token_address(&pda, &mint, &token_program);
-    let wrong_funder_ata = Pubkey::new_unique();
+    let wrong_refund_ata = Pubkey::new_unique();
 
     let mut data = Vec::new();
     data.push(1);
@@ -269,10 +269,10 @@ fn refund_rejects_invalid_destination_ata() {
         vec![
             AccountMeta::new_readonly(executor, true),
             AccountMeta::new(pda, false),
-            AccountMeta::new(funder, false),
+            AccountMeta::new(refund, false),
             AccountMeta::new_readonly(token_program, false),
             AccountMeta::new(pda_ata, false),
-            AccountMeta::new(wrong_funder_ata, false),
+            AccountMeta::new(wrong_refund_ata, false),
             AccountMeta::new_readonly(mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
@@ -282,10 +282,10 @@ fn refund_rejects_invalid_destination_ata() {
     let accounts = vec![
         (executor, empty_account()),
         (pda, empty_account()),
-        (funder, empty_account()),
+        (refund, empty_account()),
         (token_program, empty_account()),
         (pda_ata, token_account(&pda, &mint, 1, &token_program)),
-        (wrong_funder_ata, empty_account()),
+        (wrong_refund_ata, empty_account()),
         (mint, empty_account()),
         (
             solana_sdk_ids::system_program::ID,
