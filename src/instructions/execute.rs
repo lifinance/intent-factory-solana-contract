@@ -11,8 +11,8 @@ use crate::constants::{
 };
 use crate::errors::IntentSolverError;
 use crate::helpers::{
-    close_pda_ata, is_cpi_program_denied, read_spl_balance,
-    read_transfer_check_balance, read_u16_le, read_u64_le, sweep_pda_sol, verify_spl_source_ata,
+    close_pda_ata, is_cpi_program_denied, is_token_program_owned, read_spl_balance,
+    read_u16_le, read_u64_le, sweep_pda_sol, verify_spl_source_ata,
 };
 use crate::intent_hash::{hash_intent, INTENT_PDA_SEED};
 
@@ -121,6 +121,14 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
     }
     idx += transfer_nb as usize;
 
+    for i in 0..transfer_nb as usize {
+        for j in 0..i {
+            if transfer_dest_pubkeys[i] == transfer_dest_pubkeys[j] {
+                return Err(IntentSolverError::DuplicateTransferDestination.into());
+            }
+        }
+    }
+
     // ---- 4. Intent hash, PDA verify, CPI signer seeds ------------------------------------
     let intent_hash = hash_intent(
         refund.address(),
@@ -150,14 +158,17 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
     let pda_signers = [Signer::from(&pda_seed_arr)];
 
     // ---- 5. Pre-snapshot balances at transfer-check destinations -------------------------
-    let mut pre_balances = [0u64; MAX_TRANSFER_NB as usize];
+    // Non-existing ATAs are indistinguishable from SOL accounts; post-balance picks the right one.
+    let mut pre_lamports = [0u64; MAX_TRANSFER_NB as usize];
+    let mut pre_spl = [0u64; MAX_TRANSFER_NB as usize];
     for (i, dest) in accounts
         .iter()
         .skip(transfer_section_start)
         .take(transfer_nb as usize)
         .enumerate()
     {
-        pre_balances[i] = read_transfer_check_balance(dest)?;
+        pre_lamports[i] = dest.lamports();
+        pre_spl[i] = read_spl_balance(dest)?;
     }
 
     // ---- 6. Multi-CPI loop (wire after intent prefix: cpi_count + repeated CPI specs) -----
@@ -254,7 +265,7 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
             if dest.owner() != &pinocchio_system::ID {
                 continue;
             }
-            let received = dest.lamports().saturating_sub(pre_balances[i]);
+            let received = dest.lamports().saturating_sub(pre_lamports[i]);
             if best_idx.is_none() || received > best_received {
                 best_idx = Some(i);
                 best_received = received;
@@ -268,18 +279,7 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
         }
     }
 
-    // ---- 7. Post-snapshot balances at transfer-check destinations -------------------------
-    let mut post_balances = [0u64; MAX_TRANSFER_NB as usize];
-    for (i, dest) in accounts
-        .iter()
-        .skip(transfer_section_start)
-        .take(transfer_nb as usize)
-        .enumerate()
-    {
-        post_balances[i] = read_transfer_check_balance(dest)?;
-    }
-
-    // ---- 8. Outcome checks: (a) source wallet empty, (b) transfer min deltas ------------
+    // ---- 7. Outcome checks: (a) source wallet empty, (b) transfer min deltas ------------
     if from_is_spl {
         let pa = pda_ata.ok_or(IntentSolverError::NotEnoughAccounts)?;
         if read_spl_balance(pa)? != 0 {
@@ -291,14 +291,26 @@ pub fn execute(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) 
         return Err(IntentSolverError::SolSourcePdaNotDrained.into());
     }
 
-    for i in 0..transfer_nb as usize {
-        let delta = post_balances[i].saturating_sub(pre_balances[i]);
+    for (i, dest) in accounts
+        .iter()
+        .skip(transfer_section_start)
+        .take(transfer_nb as usize)
+        .enumerate()
+    {
+        let delta = if is_token_program_owned(dest) {
+            read_spl_balance(dest)?.saturating_sub(pre_spl[i])
+        } else if dest.owner() == &pinocchio_system::ID {
+            dest.lamports().saturating_sub(pre_lamports[i])
+        } else {
+            0
+        };
+
         if delta < transfer_min_amounts[i] {
             return Err(IntentSolverError::MinAmountNotMet.into());
         }
     }
 
-    // ---- 9. Cleanup (close SPL ATA; for SOL, full lamports transferred in swap) ------------------------------------
+    // ---- 8. Cleanup (close SPL ATA; for SOL, full lamports transferred in swap) ------------------------------------
     if from_is_spl {
         let tp = token_program_from.ok_or(IntentSolverError::NotEnoughAccounts)?;
         let pa = pda_ata.ok_or(IntentSolverError::NotEnoughAccounts)?;

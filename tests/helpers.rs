@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
-use sha2::{Digest, Sha256};
+use intent_factory::intent_hash::{hash_intent, INTENT_PDA_SEED};
+use pinocchio::Address;
 use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
@@ -24,6 +25,8 @@ pub const REFUND_AMOUNT_IN: u64 = 1;
 pub const EXECUTE_SALT: [u8; 32] = [7u8; 32];
 pub const REFUND_SALT: [u8; 32] = [9u8; 32];
 
+/// Derives the intent PDA using the program's real `hash_intent`, so the test
+/// harness can never drift from the on-chain preimage encoding.
 pub fn derive_intent_pda(
     program_id: &Pubkey,
     refund: &Pubkey,
@@ -34,21 +37,19 @@ pub fn derive_intent_pda(
     transfer_destinations: &[Pubkey],
     transfer_min_amounts: &[u64],
 ) -> Pubkey {
-    let transfer_nb = transfer_destinations.len() as u8;
-    let mut hasher = Sha256::new();
-    hasher.update(b"isv1");
-    hasher.update(refund.to_bytes());
-    hasher.update(mint.to_bytes());
-    hasher.update(amount_in.to_le_bytes());
-    hasher.update(salt);
-    hasher.update(executor.to_bytes());
-    hasher.update([transfer_nb]);
-    for (dest, min) in transfer_destinations.iter().zip(transfer_min_amounts.iter()) {
-        hasher.update(dest.to_bytes());
-        hasher.update(min.to_le_bytes());
-    }
-    let intent_hash: [u8; 32] = hasher.finalize().into();
-    Pubkey::find_program_address(&[b"intent", intent_hash.as_ref()], program_id).0
+    let to_addr = |pk: &Pubkey| Address::new_from_array(pk.to_bytes());
+    let destinations: Vec<Address> = transfer_destinations.iter().map(to_addr).collect();
+    let intent_hash = hash_intent(
+        &to_addr(refund),
+        &to_addr(mint),
+        amount_in,
+        salt,
+        &to_addr(executor),
+        transfer_destinations.len() as u8,
+        &destinations,
+        transfer_min_amounts,
+    );
+    Pubkey::find_program_address(&[INTENT_PDA_SEED, intent_hash.as_ref()], program_id).0
 }
 
 pub fn cpi_block(acc_count: u8, overrides: &[(u8, u8)], inner_data: &[u8]) -> Vec<u8> {
@@ -126,6 +127,22 @@ pub fn derive_associated_token_address(
         &pinocchio_associated_token_account::ID,
     )
     .0
+}
+
+/// Classic SPL Token mint (82-byte layout), no authorities.
+pub fn mint_account(decimals: u8, token_program: &Pubkey) -> Account {
+    let mut data = vec![0u8; 82];
+    // mint_authority: COption::None (tag 0), supply 0
+    data[44] = decimals;
+    data[45] = 1; // is_initialized
+    // freeze_authority: COption::None (tag 0)
+    Account {
+        lamports: 1_000_000,
+        data,
+        owner: *token_program,
+        executable: false,
+        rent_epoch: 0,
+    }
 }
 
 pub fn token_account(owner: &Pubkey, mint: &Pubkey, amount: u64, token_program: &Pubkey) -> Account {

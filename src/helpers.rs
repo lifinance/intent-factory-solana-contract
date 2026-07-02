@@ -10,6 +10,12 @@ use crate::errors::IntentSolverError;
 pub fn is_cpi_program_denied(program_id: &Address) -> bool {
     *program_id == solana_sdk_ids::bpf_loader::ID
         || *program_id == solana_sdk_ids::bpf_loader_upgradeable::ID
+        || *program_id == solana_sdk_ids::bpf_loader_deprecated::ID
+        || *program_id == solana_sdk_ids::loader_v4::ID
+}
+
+pub fn is_token_program_owned(account: &AccountView) -> bool {
+    account.owner() == &pinocchio_token::ID || account.owner() == &pinocchio_token_2022::ID
 }
 
 pub fn read_u64_le(rest: &[u8], cursor: &mut usize) -> Result<u64, ProgramError> {
@@ -47,11 +53,15 @@ pub fn read_address(rest: &[u8], cursor: &mut usize) -> Result<Address, ProgramE
     Ok(Address::new_from_array(bytes))
 }
 
-pub fn associated_token_address(wallet: &Address, mint: &Address, token_program: &Address) -> Address {
+pub fn associated_token_address(
+    wallet: &Address,
+    mint: &Address,
+    token_program: &Address,
+) -> Result<Address, ProgramError> {
     let seeds: [&[u8]; 3] = [wallet.as_ref(), token_program.as_ref(), mint.as_ref()];
     let (ata, _) = Address::derive_program_address(&seeds, &pinocchio_associated_token_account::ID)
-        .expect("ATA derivation failed");
-    ata
+        .ok_or(IntentSolverError::AtaDerivationFailed)?;
+    Ok(ata)
 }
 
 pub fn verify_spl_source_ata(
@@ -81,7 +91,7 @@ pub fn verify_spl_source_ata(
         return Err(IntentSolverError::WrongTokenProgram.into());
     };
 
-    let expected = associated_token_address(pda.address(), &mint, from_program.address());
+    let expected = associated_token_address(pda.address(), &mint, from_program.address())?;
     if pda_ata.address() != &expected {
         return Err(IntentSolverError::InvalidSourceAta.into());
     }
@@ -104,16 +114,6 @@ pub fn read_spl_balance(account: &AccountView) -> Result<u64, ProgramError> {
         return Ok(ta.amount());
     }
 
-    Ok(0)
-}
-
-pub fn read_transfer_check_balance(account: &AccountView) -> Result<u64, ProgramError> {
-    if account.owner() == &pinocchio_system::ID {
-        return Ok(account.lamports());
-    }
-    if account.owner() == &pinocchio_token::ID || account.owner() == &pinocchio_token_2022::ID {
-        return read_spl_balance(account);
-    }
     Ok(0)
 }
 
@@ -142,7 +142,6 @@ pub fn create_ata_idempotent(
     mint: &AccountView,
     system_program_account: &AccountView,
     token_program: &AccountView,
-    _ata_program: &AccountView,
 ) -> ProgramResult {
     pinocchio_associated_token_account::instructions::CreateIdempotent {
         funding_account: payer,
@@ -159,6 +158,7 @@ pub fn transfer_pda_ata_all(
     pda: &AccountView,
     pda_ata: &AccountView,
     dest_ata: &AccountView,
+    mint: &AccountView,
     token_program: &AccountView,
     pda_signers: &[Signer],
 ) -> ProgramResult {
@@ -167,11 +167,19 @@ pub fn transfer_pda_ata_all(
         return Ok(());
     }
 
-    pinocchio_token_2022::instructions::Transfer {
+    let decimals = if token_program.address() == &pinocchio_token::ID {
+        pinocchio_token::state::Mint::from_account_view(mint)?.decimals()
+    } else {
+        pinocchio_token_2022::state::Mint::from_account_view(mint)?.decimals()
+    };
+
+    pinocchio_token_2022::instructions::TransferChecked {
         from: pda_ata,
+        mint,
         to: dest_ata,
         authority: pda,
         amount,
+        decimals,
         token_program: token_program.address(),
     }
     .invoke_signed(pda_signers)

@@ -10,6 +10,7 @@ pub enum IntentSolverError {
     InsufficientData = 4,
     NotEnoughAccounts = 5,
     FromAtaNotEmpty = 6,
+    AtaDerivationFailed = 7,
     InvalidCpiCount = 8,
     InvalidCpiAccountSpec = 9,
     CpiToSelfNotAllowed = 10,
@@ -19,6 +20,7 @@ pub enum IntentSolverError {
     SolSourcePdaNotDrained = 14,
     InvalidSourceAta = 15,
     InvalidDestinationAta = 16,
+    DuplicateTransferDestination = 17,
 }
 
 impl From<IntentSolverError> for ProgramError {

@@ -108,11 +108,14 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
         idx += 1;
         let ata_program = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
 
+        if ata_program.address() != &pinocchio_associated_token_account::ID {
+            return Err(ProgramError::IncorrectProgramId);
+        }
         if mint.address() != &mint_pubkey {
             return Err(IntentSolverError::InvalidDestinationAta.into());
         }
         let expected_refund_ata =
-            associated_token_address(refund.address(), mint.address(), from_program.address());
+            associated_token_address(refund.address(), mint.address(), from_program.address())?;
         if refund_ata.address() != &expected_refund_ata {
             return Err(IntentSolverError::InvalidDestinationAta.into());
         }
@@ -124,9 +127,8 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
             mint,
             system_program_account,
             from_program,
-            ata_program,
         )?;
-        transfer_pda_ata_all(pda, pda_ata, refund_ata, from_program, &pda_signers)?;
+        transfer_pda_ata_all(pda, pda_ata, refund_ata, mint, from_program, &pda_signers)?;
         close_pda_ata(pda, pda_ata, executor, from_program, &pda_signers)?;
     } else {
         sweep_pda_sol(pda, refund, &pda_signers)?;

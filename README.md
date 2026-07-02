@@ -46,6 +46,20 @@ Hashed fields:
 
 CPI payload bytes are **not** hashed.
 
+Two properties of the model worth calling out explicitly:
+
+- **`amount_in` is not verified on-chain.** It is part of the preimage (so it
+  contributes to PDA uniqueness) but the program never checks that the vault
+  actually holds `amount_in`. An underfunded intent is still executable as long
+  as the min-delta checks are met. Funding correctness is the caller's
+  responsibility.
+- **Replay protection is economic, not stateful.** There is no "consumed"
+  marker on the PDA. Re-running `execute` on an already-drained intent, or
+  `refund` on an already-reaped PDA, succeeds as a no-op (source is already
+  `0`). Because a meaningful intent sets nonzero mins, a second `execute`
+  cannot deliver anything. Do **not** create zero-min intents: they guarantee
+  nothing and a zero-min `execute` is a trivially satisfiable no-op.
+
 ---
 
 ## `execute` (`variant = 0`)
@@ -58,11 +72,13 @@ CPI payload bytes are **not** hashed.
 4. Snapshot transfer-check destination balances.
 5. Execute `cpi_count` CPIs via `invoke_signed`.
 6. Enforce postconditions:
-   - source drained (`SOL`: PDA at rent minimum, `SPL`: source ATA amount `0`)
+   - source drained (`SOL`: PDA lamports `0`, `SPL`: source ATA amount `0`)
    - each destination delta `>= min[i]`
 7. Cleanup:
    - `SPL`: close source ATA to executor
-   - `SOL`: sweep PDA lamports to executor
+   - `SOL`: any PDA residual lamports are swept (in step 6b, before the drain
+     check) to the System-owned destination with the largest inflow during the
+     route; the PDA must then hold exactly `0`
 
 Postcondition caveat: see [Known limitation: dust griefing on `execute`](#known-limitation-dust-griefing-on-execute).
 
@@ -91,6 +107,12 @@ No destination pubkeys in `execute` data; transfer-check destinations are in acc
 
 Override `flags` bits: `bit0 = writable` (`FLAG_INNER_WRITABLE = 1`), `bit1 = signer` (`FLAG_INNER_SIGNER = 2`).
 
+Override semantics (both harmless, but explicit): overrides are applied in
+order, so if the same `pos` appears more than once the **last** entry wins; an
+override whose `pos` is `0` targets the callee program id slot and has no
+effect (the program id is never passed as an inner account meta). Positions
+`>= acc_count` are rejected with `InvalidCpiAccountSpec`.
+
 Trailing bytes after last CPI block are rejected (`InvalidInstructionData`).
 
 ### `execute` accounts
@@ -108,15 +130,23 @@ SPL-only:
 
 Then, in order:
 
-6. transfer-check destinations (`transfer_nb` accounts, writable)
+6. transfer-check destinations (`transfer_nb` accounts, writable, pairwise
+   distinct — duplicates are rejected with `DuplicateTransferDestination`)
 7. CPI slices — for each CPI: callee program id followed by its inner accounts
 
 ### CPI safety model
 
 - No CPI to this program (`CpiToSelfNotAllowed`).
-- Denylist blocks legacy and upgradeable BPF loaders (`CpiProgramDenied`).
+- Denylist blocks all BPF loaders — legacy (v1/v2), upgradeable (v3), and
+  loader-v4 (`CpiProgramDenied`).
 - Inner signer override allowed only for `executor` or `pda` (`InnerSignerNotAllowed`).
 - Writable escalation above outer metas is forbidden (`WritableEscalationNotAllowed`).
+
+A CPI _allowlist_ is intentionally not used: routes go through arbitrary DEXes
+and prop AMMs, of which there are many and new ones appear regularly, so a
+fixed allowlist is not maintainable. Safety comes from the outcome
+postconditions (min deltas, source drained) rather than from restricting which
+programs the route may call.
 
 ---
 
@@ -167,31 +197,32 @@ SPL-only tail:
 
 Custom errors (`ProgramError::Custom(N)`):
 
-| `N`  | Variant                        | Meaning                                                                        |
-| ---- | ------------------------------ | ------------------------------------------------------------------------------ |
-| `0`  | `InvalidPda`                   | Derived PDA mismatch                                                           |
-| `1`  | `MinAmountNotMet`              | `execute`: destination delta below min                                         |
-| `2`  | `WrongTokenProgram`            | `from_program` is not System / SPL Token / SPL Token-2022                      |
-| `3`  | `InvalidTransferNb`            | `transfer_nb == 0` or `> 8`                                                    |
-| `4`  | `InsufficientData`             | Truncated instruction data                                                     |
-| `5`  | `NotEnoughAccounts`            | Account list too short                                                         |
-| `6`  | `FromAtaNotEmpty`              | `execute`: SPL source ATA not fully drained after CPIs                         |
-| `8`  | `InvalidCpiCount`              | `execute`: `cpi_count == 0` or `> 16`                                          |
-| `9`  | `InvalidCpiAccountSpec`        | `execute`: invalid CPI `acc_count` / `override_count` / override position      |
-| `10` | `CpiToSelfNotAllowed`          | `execute`: inner CPI targets this program                                      |
-| `11` | `CpiProgramDenied`             | `execute`: inner CPI target is on denylist                                     |
-| `12` | `InnerSignerNotAllowed`        | `execute`: unauthorized inner signer escalation                                |
-| `13` | `WritableEscalationNotAllowed` | `execute`: unauthorized writable escalation                                    |
-| `14` | `SolSourcePdaNotDrained`       | `execute`: SOL PDA lamports after CPIs not equal to `Rent::minimum_balance(0)` |
-| `15` | `InvalidSourceAta`             | SPL source ATA is not canonical/valid for `(pda, mint, token_program)`         |
-| `16` | `InvalidDestinationAta`        | `refund`: destination ATA/mint mismatch for the `refund` account               |
-
-Code `7` is reserved.
+| `N`  | Variant                        | Meaning                                                                   |
+| ---- | ------------------------------ | ------------------------------------------------------------------------- |
+| `0`  | `InvalidPda`                   | Derived PDA mismatch                                                      |
+| `1`  | `MinAmountNotMet`              | `execute`: destination delta below min                                    |
+| `2`  | `WrongTokenProgram`            | `from_program` is not System / SPL Token / SPL Token-2022                 |
+| `3`  | `InvalidTransferNb`            | `transfer_nb == 0` or `> 8`                                               |
+| `4`  | `InsufficientData`             | Truncated instruction data                                                |
+| `5`  | `NotEnoughAccounts`            | Account list too short                                                    |
+| `6`  | `FromAtaNotEmpty`              | `execute`: SPL source ATA not fully drained after CPIs                    |
+| `7`  | `AtaDerivationFailed`          | Associated token address derivation failed                                |
+| `8`  | `InvalidCpiCount`              | `execute`: `cpi_count == 0` or `> 16`                                     |
+| `9`  | `InvalidCpiAccountSpec`        | `execute`: invalid CPI `acc_count` / `override_count` / override position |
+| `10` | `CpiToSelfNotAllowed`          | `execute`: inner CPI targets this program                                 |
+| `11` | `CpiProgramDenied`             | `execute`: inner CPI target is on denylist                                |
+| `12` | `InnerSignerNotAllowed`        | `execute`: unauthorized inner signer escalation                           |
+| `13` | `WritableEscalationNotAllowed` | `execute`: unauthorized writable escalation                               |
+| `14` | `SolSourcePdaNotDrained`       | `execute`: PDA lamports after CPIs (and sweep) not equal to `0`           |
+| `15` | `InvalidSourceAta`             | SPL source ATA is not canonical/valid for `(pda, mint, token_program)`    |
+| `16` | `InvalidDestinationAta`        | `refund`: destination ATA/mint mismatch for the `refund` account          |
+| `17` | `DuplicateTransferDestination` | `execute`: the same destination appears twice in the transfer-check list  |
 
 Non-custom Solana errors used:
 
 - `ProgramError::MissingRequiredSignature` (executor must sign)
 - `ProgramError::InvalidInstructionData` (invalid variant, trailing bytes, malformed fixed layout)
+- `ProgramError::IncorrectProgramId` (`refund`: supplied associated-token-program account is not the ATA program)
 
 ---
 
@@ -199,7 +230,7 @@ Non-custom Solana errors used:
 
 `execute` is fail-closed on strict source-drain checks:
 
-- SOL source: PDA must end at exactly `Rent::minimum_balance(0)`.
+- SOL source: PDA lamports must end at exactly `0`.
 - SPL source: source ATA token amount must end at exactly `0`.
 
 Because PDA/ATA addresses are deterministic and public, third parties can send dust to the source before `execute`, causing otherwise-valid execution to fail these invariants.
@@ -208,6 +239,95 @@ This is a liveness/griefing tradeoff, not a direct fund-loss vector. Funds remai
 
 - SOL refund sweeps full current PDA lamports to the `refund` account.
 - SPL refund transfers full current source ATA token balance to `refund_ata` (source ATA close rent follows configured recipient policy).
+
+---
+
+## Executor trust model: surplus and output asset
+
+The executor is a **trusted party** in this model — the same trust already
+required for liveness (see the refund limitation below). The outcome checks
+verify the route's results; three aspects of those results are, by design,
+determined by the executor:
+
+- **Surplus goes to the executor.** `execute` guarantees that each
+  destination receives at least its `min` amount and that the source is fully
+  drained. Anything in the vault beyond what the route needs to satisfy the
+  mins is the executor's margin: SPL surplus is routed wherever the executor's
+  CPIs send it, and residual SOL is swept to whichever System-owned
+  destination received the most during the route. The program never returns
+  surplus to the `refund` account on `execute`.
+- **The output asset is chosen by the route.** The intent hash binds
+  destination addresses and min amounts, but **not the asset** each
+  destination receives. The min-delta check measures whatever unit the
+  destination account holds after the route: token amount if it is a token
+  account, lamports if it is System-owned. For a destination ATA that does not
+  exist yet at execution time, the route determines which of the two the
+  account becomes. To pin the output asset on-chain, pre-create the
+  destination token account.
+- **Vault rent goes to the executor.** When the incoming asset is an SPL
+  token, the source ATA is closed at the end of `execute` (and of `refund`)
+  and its rent lamports are sent to the executor. When the incoming asset is
+  SOL, the lamports that kept the intent PDA rent-exempt are part of the vault
+  balance, so on `execute` they follow the surplus rules above and accrue to
+  the executor.
+
+Guidance for intent creators: fund the vault with exactly `amount_in`, set
+mins that reflect the full expected output, and pre-create destination token
+accounts when the output asset should be fixed independently of the route.
+
+In the broader intent system (of which this on-chain contract is just one
+part), the executor is operated by the protocol itself: swaps are quoted from
+the token amount actually held in the intent PDA, and the output min-amount
+check is derived from the input amount declared by the user.
+
+---
+
+## Known limitation: refund requires the executor's signature
+
+The `executor` pubkey is part of the intent preimage, and `refund` requires that
+exact account as signer (a different signer changes the hash, so PDA
+verification fails). There is no time-gated or permissionless fallback: if the
+executor key is lost, or the executor never submits `execute` or `refund`,
+funds in the intent PDA (or its source ATA) are not recoverable on-chain by the
+`refund` account.
+
+This is by design: the executor is a trusted liveness party in this model.
+Intent creators must only fund intents whose executor they trust to eventually
+either execute or refund.
+
+---
+
+## Known limitation: mint-level risks (SPL Token and Token-2022)
+
+The transfer funding an intent (SOL to the PDA, or SPL to the PDA's ATA)
+happens **before** any instruction of this program runs, so the program cannot
+screen the mint at deposit time. Mint risk must be assessed **off-chain,
+before funding**.
+
+Applies to **both** SPL Token and Token-2022 mints:
+
+- **Freeze authority** — a mint with an external freeze authority can have the
+  vault ATA frozen at any time, permanently blocking both `execute` and
+  `refund`.
+
+Token-2022 extensions only:
+
+- **`TransferFeeConfig`** — fee mints are supported, but integrators must
+  account for the fee when setting mins and when reconciling refunded
+  balances.
+- **`TransferHook`** — transfer-hook mints require extra accounts that neither
+  `refund` nor the token-move helper forwards, so the `TransferChecked` CPI
+  reverts. For such mints `refund` always reverts; recovery is only possible
+  through a cooperative `execute` route in which the executor supplies the
+  hook's extra accounts as part of its own CPI.
+- **`PermanentDelegate`** — the delegate can seize the vault ATA balance at any
+  time, before `execute` or `refund` runs.
+
+Recommendation for integrators: before funding an SPL intent, inspect the mint
+and reject (or explicitly accept the risk of) mints carrying an uncontrolled
+freeze authority (either token standard), or the Token-2022 extensions
+`PermanentDelegate` or `TransferHook`. `TransferFeeConfig` mints are usable but
+deliver net-of-fee amounts.
 
 ---
 
@@ -233,7 +353,7 @@ Key points:
 
 - Unlike in-process harnesses, `mollusk-svm` executes compiled SBF ELF artifacts (`.so`), so `cargo test` requires a prior `cargo build-sbf` and `SBF_OUT_DIR` pointing at the compiled program binary.
 - `cargo build-sbf` does **not** use your host Rust toolchain — it uses the `rustc` bundled in its platform-tools. Verify with `cargo build-sbf --version` (expect `platform-tools v1.52`).
-- With `pinocchio`'s `default-features = false`, the convenience `entrypoint!` macro is gated behind the `alloc` feature and is unavailable. `src/lib.rs` therefore wires the entrypoint manually with `program_entrypoint!` + `no_allocator!` + `nostd_panic_handler!`. Enable default features if you want `entrypoint!` and a heap allocator.
+- `pinocchio` is used with `features = ["alloc", "cpi", "copy"]`, so `src/lib.rs` uses the convenience `entrypoint!` macro, which installs the default heap allocator and panic handler. The heap allocator is required: `execute` allocates a `Vec` for the inner CPI account metas.
 
 Validated environment: macOS 13.7.8 (Apple Silicon / `arm64`). Linux `x86_64` works with the same toolchain versions.
 
