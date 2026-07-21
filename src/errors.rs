@@ -21,6 +21,7 @@ pub enum IntentSolverError {
     InvalidSourceAta = 15,
     InvalidDestinationAta = 16,
     DuplicateTransferDestination = 17,
+    SignerNotWritable = 18,
 }
 
 impl From<IntentSolverError> for ProgramError {

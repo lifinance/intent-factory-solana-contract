@@ -2,10 +2,11 @@
 
 Solana program for intent-constrained execution from a PDA vault.
 
-It exposes two instructions:
+It exposes three instructions:
 
 - `execute` (`variant = 0`): run one or more CPIs, enforce transfer outcomes, then close/sweep the source vault.
 - `refund` (`variant = 1`): return vault funds to the `refund` account and close the vault path.
+- `refund_foreign` (`variant = 2`): recover an arbitrary asset owned by the intent PDA — native SOL or **any** SPL mint, including one not tied to the intent's bound mint (e.g. a wrong-mint deposit) — to the `refund` account. Authorized by the `refund` account **or** the `executor`.
 
 Built with `pinocchio` and tested with
 [`mollusk-svm`](https://crates.io/crates/mollusk-svm).
@@ -18,16 +19,17 @@ For transaction-byte sizing of the instructions, see [`SIZE.md`](./SIZE.md).
 
 ### Instruction summary
 
-| Variant | Instruction | File                          | Purpose                                                                     |
-| ------- | ----------- | ----------------------------- | --------------------------------------------------------------------------- |
-| `0`     | `execute`   | `src/instructions/execute.rs` | Run CPI route, enforce `min` deltas, require source drained, cleanup vault. |
-| `1`     | `refund`    | `src/instructions/refund.rs`  | Re-derive same intent PDA and return funds to the `refund` account.         |
+| Variant | Instruction      | File                                 | Purpose                                                                                                        |
+| ------- | ---------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `0`     | `execute`        | `src/instructions/execute.rs`        | Run CPI route, enforce `min` deltas, require source drained, cleanup vault.                                    |
+| `1`     | `refund`         | `src/instructions/refund.rs`         | Re-derive same intent PDA and return the bound asset to the `refund` account.                                  |
+| `2`     | `refund_foreign` | `src/instructions/refund_foreign.rs` | Re-derive the intent PDA from the bound-mint preimage and recover any asset the PDA owns (SOL or any SPL mint) to the `refund` account. |
 
 The variant byte is the first byte of instruction data; `src/lib.rs` dispatches on it.
 
 ### Shared intent/PDA model
 
-Both instructions bind to the same intent hash (see `src/intent_hash.rs`):
+All three instructions bind to the same intent hash (see `src/intent_hash.rs`):
 
 - PDA seeds: `[INTENT_PDA_SEED, intent_hash]`
 - `INTENT_PDA_SEED = b"intent"`
@@ -36,7 +38,7 @@ Both instructions bind to the same intent hash (see `src/intent_hash.rs`):
 Hashed fields:
 
 - `refund`
-- `mint` (`SystemProgram` for SOL, or `ta.mint` from canonical source ATA for SPL)
+- `mint` — the intent's bound mint (`SystemProgram` for SOL, or `ta.mint` from the canonical source ATA for SPL). `execute` / `refund` read it from the source ATA; `refund_foreign` takes it from instruction data, which is what lets it recover assets other than the bound mint.
 - `amount_in`
 - `salt`
 - `executor`
@@ -193,6 +195,80 @@ SPL-only tail:
 
 ---
 
+## `refund_foreign` (`variant = 2`)
+
+Recovers an arbitrary asset owned by the intent PDA to the hash-bound `refund`
+account. Unlike `refund`, the recovered asset is decoupled from the intent's
+bound mint: the bound mint travels in the instruction data (it identifies and
+authorizes the PDA), while the recovered asset is whatever the supplied
+`from_program` and source account point at. This makes recoverable:
+
+- a **foreign SPL mint** deposited into `ATA(pda, other_mint)` (a wrong-mint
+  deposit), which `refund` cannot reach because it re-derives the PDA from the
+  source ATA's own mint;
+- **native SOL** stranded on the PDA of an SPL intent (which `refund`'s SPL path
+  never sweeps);
+- the intent's **bound** asset as well (SOL or SPL) — no special-casing.
+
+### Authorization
+
+The transaction must be signed by the `refund` account **or** the `executor`
+(either suffices). Funds can only ever land at the hash-bound `refund` account
+(SOL sweep) or its canonical ATA (SPL), so the signer chooses *who may trigger*
+recovery, not where funds go — a signing executor cannot redirect them. See the
+executor trust-model limitations below.
+
+### High-level flow
+
+1. Parse the full intent preimage from data, including the 32-byte `bound_mint`.
+2. Parse the account header and source type (SOL or SPL ATA source); for SPL, the
+   recovered mint is read from the source ATA (independent of `bound_mint`).
+3. Rebuild the intent hash using `bound_mint` and verify the PDA.
+4. Recover funds:
+   - `SOL` (`from_program = System`): sweep all PDA lamports to `refund`.
+   - `SPL`: ensure the canonical `refund_ata`, transfer the full source ATA
+     balance, then close the source ATA (rent recipient = whichever eligible
+     account signed, preferring `refund`).
+
+The SOL sweep and SPL transfer/close reuse the same helpers as `refund`, so
+rent handling is identical; the only differences are the data-supplied bound
+mint and the `refund`-or-`executor` signer.
+
+### `refund_foreign` instruction data layout (`rest` after variant byte)
+
+| Offset | Size     | Field                       | Notes                                                   |
+| ------ | -------- | --------------------------- | ------------------------------------------------------- |
+| `0`    | `8`      | `amount_in`                 | `u64` LE                                                |
+| `8`    | `32`     | `salt`                      | bytes                                                   |
+| `40`   | `32`     | `bound_mint`                | intent's bound mint (`SystemProgram` for a SOL intent)  |
+| `72`   | `1`      | `transfer_nb`               | `1..=8`                                                 |
+| `73`   | repeated | `(dest_pubkey, min_amount)` | each pair = `32 + 8` bytes                              |
+
+Exact-length parsing: trailing bytes are rejected (`InvalidInstructionData`).
+This is the `refund` layout with a 32-byte `bound_mint` inserted after `salt`.
+
+### `refund_foreign` accounts
+
+Header (both paths):
+
+1. `executor` (address bound into the hash; signer if it is the trigger)
+2. `pda` (writable)
+3. `refund` (recovery destination; signer if it is the trigger)
+4. `from_program` (`SystemProgram`, or `spl_token` / `spl_token_2022`)
+
+SPL-only tail (same order as `refund`):
+
+5. `pda_ata` (writable source ATA for the recovered mint)
+6. `refund_ata` (writable destination ATA for the recovered mint)
+7. `mint` (readonly, the recovered mint)
+8. `system_program` (readonly, ATA create CPI)
+9. `associated_token_program` (readonly)
+
+Whichever of `refund` / `executor` signs and pays the SPL rent must be writable
+(`SignerNotWritable` otherwise).
+
+---
+
 ## Errors
 
 Custom errors (`ProgramError::Custom(N)`):
@@ -215,14 +291,15 @@ Custom errors (`ProgramError::Custom(N)`):
 | `13` | `WritableEscalationNotAllowed` | `execute`: unauthorized writable escalation                               |
 | `14` | `SolSourcePdaNotDrained`       | `execute`: PDA lamports after CPIs (and sweep) not equal to `0`           |
 | `15` | `InvalidSourceAta`             | SPL source ATA is not canonical/valid for `(pda, mint, token_program)`    |
-| `16` | `InvalidDestinationAta`        | `refund`: destination ATA/mint mismatch for the `refund` account          |
+| `16` | `InvalidDestinationAta`        | `refund` / `refund_foreign`: destination ATA/mint mismatch for the `refund` account |
 | `17` | `DuplicateTransferDestination` | `execute`: the same destination appears twice in the transfer-check list  |
+| `18` | `SignerNotWritable`            | `refund_foreign`: the eligible signer selected as SPL rent payer is not writable |
 
 Non-custom Solana errors used:
 
-- `ProgramError::MissingRequiredSignature` (executor must sign)
+- `ProgramError::MissingRequiredSignature` (`execute` / `refund`: executor must sign; `refund_foreign`: the `refund` account or the `executor` must sign)
 - `ProgramError::InvalidInstructionData` (invalid variant, trailing bytes, malformed fixed layout)
-- `ProgramError::IncorrectProgramId` (`refund`: supplied associated-token-program account is not the ATA program)
+- `ProgramError::IncorrectProgramId` (`refund` / `refund_foreign`: supplied associated-token-program account is not the ATA program)
 
 ---
 
@@ -282,18 +359,34 @@ check is derived from the input amount declared by the user.
 
 ---
 
-## Known limitation: refund requires the executor's signature
+## Known limitation: `refund` requires the executor; `refund_foreign` does not
 
-The `executor` pubkey is part of the intent preimage, and `refund` requires that
-exact account as signer (a different signer changes the hash, so PDA
-verification fails). There is no time-gated or permissionless fallback: if the
-executor key is lost, or the executor never submits `execute` or `refund`,
-funds in the intent PDA (or its source ATA) are not recoverable on-chain by the
-`refund` account.
+`refund` (`variant = 1`) requires the `executor` as signer (a different signer
+changes the hash, so PDA verification fails). Taken alone, a lost executor key —
+or an executor that never submits — leaves the bound asset unrecoverable *via
+`refund`*.
 
-This is by design: the executor is a trusted liveness party in this model.
-Intent creators must only fund intents whose executor they trust to eventually
-either execute or refund.
+`refund_foreign` (`variant = 2`) relaxes this: it accepts the `refund` account
+**or** the `executor` as signer, and recovers **both** the bound asset and any
+other asset the PDA owns (native SOL or any SPL mint). So an intent whose
+`refund` account can sign is recoverable by the refund party alone, without the
+executor — for SPL and SOL intents alike. Funds can only ever land at the
+hash-bound `refund` account regardless of who signs, so this widened signer set
+is a liveness/authorization change, not a fund-safety one.
+
+Two consequences, by design:
+
+- The refund party can now unilaterally reclaim the bound asset of a live
+  intent — i.e. cancel it — and this can race the executor's `execute`. This is
+  a liveness race, not a fund-loss vector (the destination is hash-bound).
+- If the `refund` account itself cannot produce a signature (e.g. it is a
+  program/PDA with no signing path) **and** the executor is also unavailable,
+  funds remain unrecoverable. Both eligible signers being unavailable is the only
+  remaining stuck case.
+
+The executor remains a trusted liveness party for `execute`. Intent creators
+should fund intents whose executor they trust, and prefer a `refund` account
+they control.
 
 ---
 
@@ -307,8 +400,8 @@ before funding**.
 Applies to **both** SPL Token and Token-2022 mints:
 
 - **Freeze authority** — a mint with an external freeze authority can have the
-  vault ATA frozen at any time, permanently blocking both `execute` and
-  `refund`.
+  vault ATA frozen at any time, permanently blocking `execute`, `refund`, and
+  `refund_foreign`.
 
 Token-2022 extensions only:
 
@@ -316,10 +409,10 @@ Token-2022 extensions only:
   account for the fee when setting mins and when reconciling refunded
   balances.
 - **`TransferHook`** — transfer-hook mints require extra accounts that neither
-  `refund` nor the token-move helper forwards, so the `TransferChecked` CPI
-  reverts. For such mints `refund` always reverts; recovery is only possible
-  through a cooperative `execute` route in which the executor supplies the
-  hook's extra accounts as part of its own CPI.
+  `refund`, `refund_foreign`, nor the token-move helper forwards, so the
+  `TransferChecked` CPI reverts. For such mints both `refund` and `refund_foreign`
+  always revert; recovery is only possible through a cooperative `execute` route
+  in which the executor supplies the hook's extra accounts as part of its own CPI.
 - **`PermanentDelegate`** — the delegate can seize the vault ATA balance at any
   time, before `execute` or `refund` runs.
 
