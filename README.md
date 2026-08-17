@@ -161,7 +161,7 @@ programs the route may call.
 3. Rebuild intent hash and verify PDA.
 4. Return funds:
    - `SOL`: close/sweep PDA to `refund`
-   - `SPL`: ensure canonical `refund_ata`, create idempotently if needed, transfer full source ATA balance to `refund_ata`
+   - `SPL`: ensure canonical `refund_ata`, create idempotently if needed, transfer full source ATA balance to `refund_ata` (on Token-2022, a Memo CPI is emitted immediately before the transfer so memo-required destination ATAs stay refundable)
 5. Cleanup:
    - `SPL`: close source ATA (rent recipient = `executor`)
 
@@ -192,6 +192,7 @@ SPL-only tail:
 7. `mint` (readonly)
 8. `system_program` (readonly, ATA create CPI)
 9. `associated_token_program` (readonly)
+10. `memo_program` (readonly, spl-memo v3 `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`)
 
 ---
 
@@ -263,6 +264,7 @@ SPL-only tail (same order as `refund`):
 7. `mint` (readonly, the recovered mint)
 8. `system_program` (readonly, ATA create CPI)
 9. `associated_token_program` (readonly)
+10. `memo_program` (readonly, spl-memo v3 `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`)
 
 Whichever of `refund` / `executor` signs and pays the SPL rent must be writable
 (`SignerNotWritable` otherwise).
@@ -405,6 +407,11 @@ Applies to **both** SPL Token and Token-2022 mints:
 
 Token-2022 extensions only:
 
+- **`MemoTransfer`** — destination ATAs that require incoming memos are
+  supported: both refund paths emit a Memo CPI immediately before the
+  `TransferChecked` (the extension only accepts a memo that is the transfer's
+  immediately preceding sibling CPI, so a transaction-level memo can never
+  satisfy it).
 - **`TransferFeeConfig`** — fee mints are supported, but integrators must
   account for the fee when setting mins and when reconciling refunded
   balances.
