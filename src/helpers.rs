@@ -1,11 +1,12 @@
 use bytemuck::pod_read_unaligned;
 use pinocchio::{
-    cpi::Signer,
+    cpi::{invoke_with_slice, Signer},
     error::ProgramError,
+    instruction::InstructionView,
     AccountView, Address, ProgramResult,
 };
 
-use crate::constants::MAX_TRANSFER_NB;
+use crate::constants::{MAX_TRANSFER_NB, MEMO_PROGRAM_ID};
 use crate::errors::IntentSolverError;
 
 pub fn is_cpi_program_denied(program_id: &Address) -> bool {
@@ -234,6 +235,12 @@ pub fn close_pda_ata(
 /// always operates on that asset, whatever it is. The `refund_ata` equality
 /// check pins the destination to the hash-bound `refund` wallet, so the caller's
 /// signer can never redirect the funds elsewhere.
+///
+/// On the Token-2022 path a Memo CPI is emitted immediately before the
+/// transfer: the `MemoTransfer` extension only accepts a memo that is the
+/// transfer's immediately preceding sibling at the same invocation depth, so a
+/// destination ATA requiring incoming memos is unrefundable unless this
+/// program provides the memo itself.
 #[allow(clippy::too_many_arguments)]
 pub fn refund_spl_to_wallet(
     pda: &AccountView,
@@ -243,12 +250,16 @@ pub fn refund_spl_to_wallet(
     mint: &AccountView,
     system_program: &AccountView,
     ata_program: &AccountView,
+    memo_program: &AccountView,
     from_program: &AccountView,
     payer: &AccountView,
     verified_mint: &Address,
     pda_signers: &[Signer],
 ) -> ProgramResult {
     if ata_program.address() != &pinocchio_associated_token_account::ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    if memo_program.address() != &MEMO_PROGRAM_ID {
         return Err(ProgramError::IncorrectProgramId);
     }
     if mint.address() != verified_mint {
@@ -261,6 +272,14 @@ pub fn refund_spl_to_wallet(
     }
 
     create_ata_idempotent(payer, refund_ata, refund, mint, system_program, from_program)?;
+    if from_program.address() == &pinocchio_token_2022::ID {
+        let memo_ix = InstructionView {
+            program_id: memo_program.address(),
+            accounts: &[],
+            data: b"lifi-intent-refund",
+        };
+        invoke_with_slice::<&AccountView>(&memo_ix, &[])?;
+    }
     transfer_pda_ata_all(pda, pda_ata, refund_ata, mint, from_program, pda_signers)?;
     close_pda_ata(pda, pda_ata, payer, from_program, pda_signers)?;
     Ok(())
