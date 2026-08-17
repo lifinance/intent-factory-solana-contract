@@ -1,9 +1,9 @@
 mod helpers;
 
 use helpers::{
-    derive_associated_token_address, derive_intent_pda, empty_account,
-    executable_system_program_account, mint_account, refund_foreign_data, refund_foreign_payload,
-    token_account, REFUND_AMOUNT_IN, REFUND_SALT,
+    add_memo_program, derive_associated_token_address, derive_intent_pda, empty_account,
+    executable_system_program_account, memo_keyed_account, mint_account, refund_foreign_data,
+    refund_foreign_payload, token_account, MEMO_PROGRAM_ID, REFUND_AMOUNT_IN, REFUND_SALT,
 };
 use mollusk_svm::Mollusk;
 use solana_instruction::{AccountMeta, Instruction};
@@ -26,6 +26,7 @@ fn refund_foreign_spl_refund_signs_succeeds() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -62,6 +63,7 @@ fn refund_foreign_spl_refund_signs_succeeds() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -86,6 +88,7 @@ fn refund_foreign_spl_refund_signs_succeeds() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
 
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -117,6 +120,7 @@ fn refund_foreign_spl_executor_signs_succeeds() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -153,6 +157,7 @@ fn refund_foreign_spl_executor_signs_succeeds() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -177,6 +182,7 @@ fn refund_foreign_spl_executor_signs_succeeds() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
 
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -199,6 +205,7 @@ fn refund_foreign_m2_equals_bound_mint_succeeds() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -234,6 +241,7 @@ fn refund_foreign_m2_equals_bound_mint_succeeds() {
             AccountMeta::new_readonly(mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -258,6 +266,7 @@ fn refund_foreign_m2_equals_bound_mint_succeeds() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
 
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -280,6 +289,7 @@ fn refund_foreign_on_sol_bound_intent_succeeds() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -316,6 +326,7 @@ fn refund_foreign_on_sol_bound_intent_succeeds() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -341,6 +352,7 @@ fn refund_foreign_on_sol_bound_intent_succeeds() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
 
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -362,6 +374,7 @@ fn refund_foreign_into_existing_refund_ata_succeeds() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -399,6 +412,7 @@ fn refund_foreign_into_existing_refund_ata_succeeds() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -426,6 +440,7 @@ fn refund_foreign_into_existing_refund_ata_succeeds() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
 
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -451,6 +466,7 @@ fn refund_foreign_spl_empty_source_ata_still_closes() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -485,6 +501,7 @@ fn refund_foreign_spl_empty_source_ata_still_closes() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -506,6 +523,7 @@ fn refund_foreign_spl_empty_source_ata_still_closes() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
 
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -528,6 +546,7 @@ fn refund_foreign_both_sign_prefers_refund_as_payer() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -562,6 +581,7 @@ fn refund_foreign_both_sign_prefers_refund_as_payer() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -589,6 +609,7 @@ fn refund_foreign_both_sign_prefers_refund_as_payer() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
 
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -618,6 +639,7 @@ fn refund_foreign_token_2022_transfer_fee_succeeds() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token2022::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -693,6 +715,7 @@ fn refund_foreign_token_2022_transfer_fee_succeeds() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -714,6 +737,7 @@ fn refund_foreign_token_2022_transfer_fee_succeeds() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
 
     let result = mollusk.process_instruction(&instruction, &accounts);
@@ -1246,6 +1270,7 @@ fn refund_foreign_rejects_mint_account_mismatch() {
             AccountMeta::new_readonly(other_mint, false), // wrong mint account
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
     let accounts = vec![
@@ -1264,6 +1289,7 @@ fn refund_foreign_rejects_mint_account_mismatch() {
             executable_system_program_account(),
         ),
         (pinocchio_associated_token_account::ID, empty_account()),
+        (MEMO_PROGRAM_ID, empty_account()),
     ];
     let result = mollusk.process_instruction(&instruction, &accounts);
     assert!(result.program_result.is_err());
@@ -1277,6 +1303,7 @@ fn refund_foreign_rejects_destination_spoof() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -1310,6 +1337,7 @@ fn refund_foreign_rejects_destination_spoof() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -1334,6 +1362,7 @@ fn refund_foreign_rejects_destination_spoof() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
     let result = mollusk.process_instruction(&instruction, &accounts);
     assert!(result.program_result.is_err());
@@ -1407,6 +1436,7 @@ fn refund_foreign_rejects_payer_not_writable() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -1440,6 +1470,7 @@ fn refund_foreign_rejects_payer_not_writable() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
     let accounts = vec![
@@ -1461,6 +1492,7 @@ fn refund_foreign_rejects_payer_not_writable() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
     let result = mollusk.process_instruction(&instruction, &accounts);
     assert!(result.program_result.is_err());
@@ -1482,6 +1514,7 @@ fn refund_foreign_token_2022_transfer_hook_mint_reverts() {
     let mut mollusk = Mollusk::new(&program_id, "intent_factory");
     mollusk_svm_programs_token::token2022::add_program(&mut mollusk);
     mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
 
     let executor = Pubkey::new_unique();
     let refund = Pubkey::new_unique();
@@ -1545,6 +1578,7 @@ fn refund_foreign_token_2022_transfer_hook_mint_reverts() {
             AccountMeta::new_readonly(foreign_mint, false),
             AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
         ],
     );
 
@@ -1566,8 +1600,130 @@ fn refund_foreign_token_2022_transfer_hook_mint_reverts() {
             pinocchio_associated_token_account::ID,
             mollusk_svm_programs_token::associated_token::account(),
         ),
+        memo_keyed_account(),
     ];
 
     let result = mollusk.process_instruction(&instruction, &accounts);
     assert!(result.program_result.is_err());
+}
+
+#[test]
+fn refund_foreign_spl_token_2022_memo_required_refund_ata_succeeds() {
+    // Audit L-02 regression (foreign-asset path): the refund ATA pre-exists
+    // with the Token-2022 `MemoTransfer` extension requiring incoming memos.
+    // The program emits its own Memo CPI immediately before `TransferChecked`,
+    // so the recovery must succeed.
+    use mollusk_svm_programs_token_2022::{
+        create_account_for_token_account_with_extensions, AccountState, MemoTransfer,
+        TokenAccount, TokenAccountExtension,
+    };
+    use solana_program_option::COption;
+
+    let program_id = Pubkey::new_unique();
+    let mut mollusk = Mollusk::new(&program_id, "intent_factory");
+    mollusk_svm_programs_token::token2022::add_program(&mut mollusk);
+    mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_memo_program(&mut mollusk);
+
+    let executor = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
+    let bound_mint = Pubkey::new_unique(); // intent bound to M1
+    let foreign_mint = Pubkey::new_unique(); // mis-sent M2
+    let token_program = mollusk_svm_programs_token::token2022::ID;
+    let transfer_dest = Pubkey::new_unique();
+
+    let pda = derive_intent_pda(
+        &program_id,
+        &refund,
+        &bound_mint,
+        REFUND_AMOUNT_IN,
+        &REFUND_SALT,
+        &executor,
+        &[transfer_dest],
+        &[0],
+    );
+    let pda_ata = derive_associated_token_address(&pda, &foreign_mint, &token_program);
+    let refund_ata = derive_associated_token_address(&refund, &foreign_mint, &token_program);
+
+    const RECOVERED_TOKENS: u64 = 12_345;
+
+    let refund_ata_account = create_account_for_token_account_with_extensions(
+        TokenAccount {
+            mint: foreign_mint,
+            owner: refund,
+            amount: 0,
+            delegate: COption::None,
+            state: AccountState::Initialized,
+            is_native: COption::None,
+            delegated_amount: 0,
+            close_authority: COption::None,
+        },
+        &[TokenAccountExtension::MemoTransfer(MemoTransfer {
+            require_incoming_transfer_memos: true.into(),
+        })],
+    );
+
+    let instruction = Instruction::new_with_bytes(
+        program_id,
+        &refund_foreign_payload(&bound_mint, &transfer_dest),
+        vec![
+            AccountMeta::new_readonly(executor, false),
+            AccountMeta::new(pda, false),
+            AccountMeta::new(refund, true), // refund signs + pays
+            AccountMeta::new_readonly(token_program, false),
+            AccountMeta::new(pda_ata, false),
+            AccountMeta::new(refund_ata, false),
+            AccountMeta::new_readonly(foreign_mint, false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+            AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
+        ],
+    );
+
+    let mut refund_account = empty_account();
+    refund_account.lamports = 10_000_000;
+    let accounts = vec![
+        (executor, empty_account()),
+        (pda, empty_account()),
+        (refund, refund_account),
+        (
+            token_program,
+            mollusk_svm_programs_token::token2022::account(),
+        ),
+        (
+            pda_ata,
+            token_account(&pda, &foreign_mint, RECOVERED_TOKENS, &token_program),
+        ),
+        (refund_ata, refund_ata_account),
+        (foreign_mint, mint_account(6, &token_program)),
+        (
+            solana_sdk_ids::system_program::ID,
+            executable_system_program_account(),
+        ),
+        (
+            pinocchio_associated_token_account::ID,
+            mollusk_svm_programs_token::associated_token::account(),
+        ),
+        memo_keyed_account(),
+    ];
+
+    let result = mollusk.process_instruction(&instruction, &accounts);
+    assert!(result.program_result.is_ok());
+
+    let refund_ata_after = result
+        .resulting_accounts
+        .iter()
+        .find(|(key, _)| *key == refund_ata)
+        .map(|(_, a)| a)
+        .unwrap();
+    assert_eq!(spl_amount(&refund_ata_after.data), RECOVERED_TOKENS);
+
+    let pda_ata_after = result
+        .resulting_accounts
+        .iter()
+        .find(|(key, _)| *key == pda_ata)
+        .map(|(_, a)| a)
+        .unwrap();
+    assert_eq!(pda_ata_after.lamports, 0);
+    assert!(pda_ata_after.data.is_empty());
 }
