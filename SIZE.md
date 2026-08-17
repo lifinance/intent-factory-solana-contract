@@ -123,8 +123,8 @@ Typical baseline (`T=1`):
 
 - SOL path: `4` accounts
   - `executor`, `pda`, `refund`, `from_program`
-- SPL path: `9` accounts
-  - SOL header `4` + `pda_ata`, `refund_ata`, `mint`, `system_program`, `associated_token_program`
+- SPL path: `10` accounts
+  - SOL header `4` + `pda_ata`, `refund_ata`, `mint`, `system_program`, `associated_token_program`, `memo_program`
 
 `refund` does not carry CPI route bytes, so sizing is much more stable.
 
