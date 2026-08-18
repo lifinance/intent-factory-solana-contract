@@ -276,7 +276,7 @@ pub fn refund_spl_to_wallet(
         let memo_ix = InstructionView {
             program_id: memo_program.address(),
             accounts: &[],
-            data: b"lifi-intent-refund",
+            data: b"lifi-smart-deposit-refund",
         };
         invoke_with_slice::<&AccountView>(&memo_ix, &[])?;
     }
