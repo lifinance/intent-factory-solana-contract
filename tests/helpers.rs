@@ -7,7 +7,7 @@ use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
-/// spl-memo v3, mirroring `intent_factory::constants::MEMO_PROGRAM_ID`
+/// SPL Memo program v2, mirroring `intent_factory::constants::MEMO_PROGRAM_ID`
 /// (asserted equal in `memo_keyed_account`).
 pub const MEMO_PROGRAM_ID: Pubkey = Pubkey::new_from_array([
     0x05, 0x4a, 0x53, 0x5a, 0x99, 0x29, 0x21, 0x06, 0x4d, 0x24, 0xe8, 0x71, 0x60, 0xda, 0x38, 0x7c,

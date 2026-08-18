@@ -1261,7 +1261,7 @@ fn refund_spl_token_2022_memo_required_refund_ata_succeeds() {
 
 #[test]
 fn refund_rejects_wrong_memo_program_account() {
-    // The account supplied in the memo-program slot is not spl-memo v3 ->
+    // The account supplied in the memo-program slot is not the memo program ->
     // IncorrectProgramId, before any CPI is attempted.
     let program_id = Pubkey::new_unique();
     let mollusk = Mollusk::new(&program_id, "intent_factory");
