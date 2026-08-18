@@ -192,7 +192,7 @@ SPL-only tail:
 7. `mint` (readonly)
 8. `system_program` (readonly, ATA create CPI)
 9. `associated_token_program` (readonly)
-10. `memo_program` (readonly, spl-memo v3 `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`)
+10. `memo_program` (readonly, SPL Memo program v2 `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`)
 
 ---
 
@@ -264,7 +264,7 @@ SPL-only tail (same order as `refund`):
 7. `mint` (readonly, the recovered mint)
 8. `system_program` (readonly, ATA create CPI)
 9. `associated_token_program` (readonly)
-10. `memo_program` (readonly, spl-memo v3 `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`)
+10. `memo_program` (readonly, SPL Memo program v2 `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`)
 
 Whichever of `refund` / `executor` signs and pays the SPL rent must be writable
 (`SignerNotWritable` otherwise).
