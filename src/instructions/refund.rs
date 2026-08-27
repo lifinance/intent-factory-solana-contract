@@ -7,8 +7,8 @@ use pinocchio::{
 use crate::constants::MAX_TRANSFER_NB;
 use crate::errors::IntentSolverError;
 use crate::helpers::{
-    associated_token_address, close_pda_ata, create_ata_idempotent, read_address,
-    read_u64_le, transfer_pda_ata_all, verify_spl_source_ata, sweep_pda_sol
+    parse_transfer_section, read_u64_le, refund_spl_to_wallet, sweep_pda_sol,
+    verify_spl_source_ata,
 };
 use crate::intent_hash::{hash_intent, INTENT_PDA_SEED};
 
@@ -23,18 +23,14 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
     salt.copy_from_slice(salt_slice);
     cursor += 32;
 
-    let transfer_nb = *rest.get(cursor).ok_or(IntentSolverError::InsufficientData)?;
-    cursor += 1;
-    if transfer_nb == 0 || transfer_nb > MAX_TRANSFER_NB {
-        return Err(IntentSolverError::InvalidTransferNb.into());
-    }
-
     let mut transfer_dest_pubkeys = [Address::default(); MAX_TRANSFER_NB as usize];
     let mut transfer_min_amounts = [0u64; MAX_TRANSFER_NB as usize];
-    for i in 0..transfer_nb as usize {
-        transfer_dest_pubkeys[i] = read_address(rest, &mut cursor)?;
-        transfer_min_amounts[i] = read_u64_le(rest, &mut cursor)?;
-    }
+    let transfer_nb = parse_transfer_section(
+        rest,
+        &mut cursor,
+        &mut transfer_dest_pubkeys,
+        &mut transfer_min_amounts,
+    )?;
 
     if cursor != rest.len() {
         return Err(ProgramError::InvalidInstructionData);
@@ -108,28 +104,19 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
         idx += 1;
         let ata_program = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
 
-        if ata_program.address() != &pinocchio_associated_token_account::ID {
-            return Err(ProgramError::IncorrectProgramId);
-        }
-        if mint.address() != &mint_pubkey {
-            return Err(IntentSolverError::InvalidDestinationAta.into());
-        }
-        let expected_refund_ata =
-            associated_token_address(refund.address(), mint.address(), from_program.address())?;
-        if refund_ata.address() != &expected_refund_ata {
-            return Err(IntentSolverError::InvalidDestinationAta.into());
-        }
-
-        create_ata_idempotent(
-            executor,
-            refund_ata,
+        refund_spl_to_wallet(
+            pda,
+            pda_ata,
             refund,
+            refund_ata,
             mint,
             system_program_account,
+            ata_program,
             from_program,
+            executor,
+            &mint_pubkey,
+            &pda_signers,
         )?;
-        transfer_pda_ata_all(pda, pda_ata, refund_ata, mint, from_program, &pda_signers)?;
-        close_pda_ata(pda, pda_ata, executor, from_program, &pda_signers)?;
     } else {
         sweep_pda_sol(pda, refund, &pda_signers)?;
     }

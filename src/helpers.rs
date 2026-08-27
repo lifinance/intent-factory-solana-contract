@@ -5,6 +5,7 @@ use pinocchio::{
     AccountView, Address, ProgramResult,
 };
 
+use crate::constants::MAX_TRANSFER_NB;
 use crate::errors::IntentSolverError;
 
 pub fn is_cpi_program_denied(program_id: &Address) -> bool {
@@ -51,6 +52,30 @@ pub fn read_address(rest: &[u8], cursor: &mut usize) -> Result<Address, ProgramE
     let mut bytes = [0u8; 32];
     bytes.copy_from_slice(slice);
     Ok(Address::new_from_array(bytes))
+}
+
+/// Parses the transfer section shared by `refund` and `refund_foreign`:
+/// `transfer_nb` (validated `1..=MAX_TRANSFER_NB`) followed by `transfer_nb`
+/// `(destination, min_amount)` pairs, filling the caller's fixed-size buffers and
+/// advancing `cursor`. Returns `transfer_nb`.
+pub fn parse_transfer_section(
+    rest: &[u8],
+    cursor: &mut usize,
+    transfer_dest_pubkeys: &mut [Address; MAX_TRANSFER_NB as usize],
+    transfer_min_amounts: &mut [u64; MAX_TRANSFER_NB as usize],
+) -> Result<u8, ProgramError> {
+    let transfer_nb = *rest.get(*cursor).ok_or(IntentSolverError::InsufficientData)?;
+    *cursor += 1;
+    if transfer_nb == 0 || transfer_nb > MAX_TRANSFER_NB {
+        return Err(IntentSolverError::InvalidTransferNb.into());
+    }
+
+    for i in 0..transfer_nb as usize {
+        transfer_dest_pubkeys[i] = read_address(rest, cursor)?;
+        transfer_min_amounts[i] = read_u64_le(rest, cursor)?;
+    }
+
+    Ok(transfer_nb)
 }
 
 pub fn associated_token_address(
@@ -199,4 +224,44 @@ pub fn close_pda_ata(
         token_program: token_program.address(),
     }
     .invoke_signed(pda_signers)
+}
+
+/// SPL recovery tail shared by `refund` and `refund_foreign`: validates the
+/// destination accounts against the source-verified `verified_mint`, then
+/// ensures the `refund` wallet's canonical ATA exists, transfers the full source
+/// balance into it, and closes the source ATA (rent to `payer`). `verified_mint`
+/// is the mint returned by `verify_spl_source_ata` for `pda_ata`; the token move
+/// always operates on that asset, whatever it is. The `refund_ata` equality
+/// check pins the destination to the hash-bound `refund` wallet, so the caller's
+/// signer can never redirect the funds elsewhere.
+#[allow(clippy::too_many_arguments)]
+pub fn refund_spl_to_wallet(
+    pda: &AccountView,
+    pda_ata: &AccountView,
+    refund: &AccountView,
+    refund_ata: &AccountView,
+    mint: &AccountView,
+    system_program: &AccountView,
+    ata_program: &AccountView,
+    from_program: &AccountView,
+    payer: &AccountView,
+    verified_mint: &Address,
+    pda_signers: &[Signer],
+) -> ProgramResult {
+    if ata_program.address() != &pinocchio_associated_token_account::ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    if mint.address() != verified_mint {
+        return Err(IntentSolverError::InvalidDestinationAta.into());
+    }
+    let expected_refund_ata =
+        associated_token_address(refund.address(), mint.address(), from_program.address())?;
+    if refund_ata.address() != &expected_refund_ata {
+        return Err(IntentSolverError::InvalidDestinationAta.into());
+    }
+
+    create_ata_idempotent(payer, refund_ata, refund, mint, system_program, from_program)?;
+    transfer_pda_ata_all(pda, pda_ata, refund_ata, mint, from_program, pda_signers)?;
+    close_pda_ata(pda, pda_ata, payer, from_program, pda_signers)?;
+    Ok(())
 }

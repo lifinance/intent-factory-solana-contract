@@ -117,6 +117,37 @@ pub fn refund_data(transfer_nb: u8) -> Vec<u8> {
     data
 }
 
+/// `refund_foreign` (variant 2) data with a random bound mint and `transfer_nb`
+/// junk destinations — for malformed-payload tests.
+pub fn refund_foreign_data(transfer_nb: u8) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.push(2); // variant refund_foreign
+    data.extend_from_slice(&REFUND_AMOUNT_IN.to_le_bytes());
+    data.extend_from_slice(&REFUND_SALT);
+    data.extend_from_slice(&Pubkey::new_unique().to_bytes()); // bound_mint
+    data.push(transfer_nb);
+    for _ in 0..transfer_nb {
+        data.extend_from_slice(&Pubkey::new_unique().to_bytes()); // destination
+        data.extend_from_slice(&0u64.to_le_bytes()); // min
+    }
+    data
+}
+
+/// Standard 1-destination `refund_foreign` payload. `bound_mint` identifies the
+/// intent PDA (the SPL mint for an SPL intent, or the System program id for a SOL
+/// intent); it is independent of the asset being recovered.
+pub fn refund_foreign_payload(bound_mint: &Pubkey, transfer_dest: &Pubkey) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.push(2); // variant refund_foreign
+    data.extend_from_slice(&REFUND_AMOUNT_IN.to_le_bytes());
+    data.extend_from_slice(&REFUND_SALT);
+    data.extend_from_slice(&bound_mint.to_bytes());
+    data.push(1);
+    data.extend_from_slice(&transfer_dest.to_bytes());
+    data.extend_from_slice(&0u64.to_le_bytes());
+    data
+}
+
 pub fn derive_associated_token_address(
     wallet: &Pubkey,
     mint: &Pubkey,
