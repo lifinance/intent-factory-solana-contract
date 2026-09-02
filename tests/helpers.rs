@@ -1,10 +1,39 @@
 #![allow(dead_code)]
 
 use intent_factory::intent_hash::{hash_intent, INTENT_PDA_SEED};
+use mollusk_svm::Mollusk;
 use pinocchio::Address;
 use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
+
+/// SPL Memo program v2, mirroring `intent_factory::constants::MEMO_PROGRAM_ID`
+/// (asserted equal in `memo_keyed_account`).
+pub const MEMO_PROGRAM_ID: Pubkey = Pubkey::new_from_array([
+    0x05, 0x4a, 0x53, 0x5a, 0x99, 0x29, 0x21, 0x06, 0x4d, 0x24, 0xe8, 0x71, 0x60, 0xda, 0x38, 0x7c,
+    0x7c, 0x35, 0xb5, 0xdd, 0xbc, 0x92, 0xbb, 0x81, 0xe4, 0x1f, 0xa8, 0x40, 0x41, 0x05, 0x44, 0x8d,
+]);
+
+pub const MEMO_ELF: &[u8] = include_bytes!("fixtures/spl_memo.so");
+
+pub fn add_memo_program(mollusk: &mut Mollusk) {
+    mollusk.add_program_with_loader_and_elf(
+        &MEMO_PROGRAM_ID,
+        &mollusk_svm::program::loader_keys::LOADER_V2,
+        MEMO_ELF,
+    );
+}
+
+pub fn memo_keyed_account() -> (Pubkey, Account) {
+    assert_eq!(
+        MEMO_PROGRAM_ID.to_bytes(),
+        *intent_factory::constants::MEMO_PROGRAM_ID.as_array(),
+    );
+    (
+        MEMO_PROGRAM_ID,
+        mollusk_svm::program::create_program_account_loader_v2(MEMO_ELF),
+    )
+}
 
 pub fn empty_account() -> Account {
     Account::new(1_000_000, 0, &solana_sdk_ids::system_program::ID)

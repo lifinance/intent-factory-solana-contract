@@ -114,6 +114,8 @@ pub fn refund_foreign(
         let system_program_account = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
         idx += 1;
         let ata_program = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
+        idx += 1;
+        let memo_program = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
 
         // Payer / rent recipient = whichever eligible account signed (prefer refund).
         let payer = if refund.is_signer() && refund.is_writable() {
@@ -132,6 +134,7 @@ pub fn refund_foreign(
             mint,
             system_program_account,
             ata_program,
+            memo_program,
             from_program,
             payer,
             &recovered_mint,

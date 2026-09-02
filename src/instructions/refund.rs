@@ -103,6 +103,8 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
         let system_program_account = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
         idx += 1;
         let ata_program = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
+        idx += 1;
+        let memo_program = accounts.get(idx).ok_or(IntentSolverError::NotEnoughAccounts)?;
 
         refund_spl_to_wallet(
             pda,
@@ -112,6 +114,7 @@ pub fn refund(program_id: &Address, accounts: &mut [AccountView], rest: &[u8]) -
             mint,
             system_program_account,
             ata_program,
+            memo_program,
             from_program,
             executor,
             &mint_pubkey,
