@@ -15,6 +15,32 @@ For transaction-byte sizing of the instructions, see [`SIZE.md`](./SIZE.md).
 
 ---
 
+## Audit and deployed program
+
+Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentFactory_July26_MERGED/issues) — two Low-severity findings. **L-02** (refunds to memo-required Token-2022 accounts) was fixed and re-audited as closed.
+
+**The audited worktree is exactly this branch.** The L-02 fix landed in #2, so `feat/add-intent-factory-program` compiles to the same bytes that were audited and deployed.
+
+| | |
+|---|---|
+| Program id | `CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz` |
+| Deployed slot | `440095082` |
+| Binary | 107,408 bytes, sha256 `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f` |
+
+### Verify a build against the deployed program
+
+```bash
+cargo clean && cargo build-sbf
+solana program dump CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz /tmp/onchain.so -u mainnet-beta
+cmp target/deploy/intent_factory.so /tmp/onchain.so && echo "byte-for-byte identical"
+```
+
+Both files must be 107,408 bytes and hash to `62fc710f…1320f`.
+
+Anchor on the **binary hash**, not commit SHAs: the fix was cherry-picked onto this branch, so commit ids differ from the branch it was audited on while the compiled bytes do not.
+
+---
+
 ## Program overview
 
 ### Instruction summary
