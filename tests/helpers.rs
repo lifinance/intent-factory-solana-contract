@@ -239,3 +239,336 @@ pub fn build_execute_instruction(
     metas.extend(cpi_accounts);
     Instruction::new_with_bytes(program_id, &execute_data(1, cpi_blocks), metas)
 }
+
+// ============================================================================
+// execute_bridge (variant 3) — cross-chain intents
+// ============================================================================
+
+use intent_factory::bridge::commitment::{hash_intent_v2, salt_v2, Terms};
+use intent_factory::bridge::lifi_intents::{
+    OPEN_DISCRIMINATOR, ORDER_CONTEXT_SEED, PROGRAM_ID as LIFI_INTENTS_PROGRAM_ID,
+    SOLANA_ORIGIN_CHAIN_ID,
+};
+
+/// The lifiIntents `InputSettlerEscrow`, as a `Pubkey` for the harness.
+pub const LIFI_INTENTS_ID: Pubkey = Pubkey::new_from_array([
+    0x05, 0x0c, 0xae, 0x5a, 0xd2, 0x86, 0xa6, 0xa6, 0x22, 0x7a, 0x55, 0xfd, 0x65, 0x0d, 0x63, 0xa3,
+    0xec, 0xcc, 0x86, 0x6d, 0x6c, 0x29, 0x3c, 0x94, 0xb8, 0x78, 0x39, 0xe5, 0xcb, 0x6d, 0xba, 0x86,
+]);
+
+/// The settler's mainnet ELF, dumped from `LiFiRp8R…` (see
+/// `tests/fixtures/README.md`). Tests run against the real program so a layout
+/// or account-constraint change upstream fails here rather than on a funded
+/// bundle.
+pub const SETTLER_ELF: &[u8] = include_bytes!("fixtures/lifi_intents_settler.so");
+
+/// The captured `open` instruction data of a live sponsored PDA-source route.
+pub const FIXTURE_OPEN: &[u8] = include_bytes!("fixtures/lifi_intents_open_sponsored.bin");
+
+pub fn add_settler_program(mollusk: &mut Mollusk) {
+    mollusk.add_program_with_loader_and_elf(
+        &LIFI_INTENTS_ID,
+        &mollusk_svm::program::loader_keys::LOADER_V3,
+        SETTLER_ELF,
+    );
+}
+
+pub fn settler_keyed_account() -> (Pubkey, Account) {
+    assert_eq!(
+        LIFI_INTENTS_ID.to_bytes(),
+        *LIFI_INTENTS_PROGRAM_ID.as_array(),
+        "harness settler id drifted from the program's registry entry",
+    );
+    (
+        LIFI_INTENTS_ID,
+        mollusk_svm::program::create_program_account_loader_v3(&LIFI_INTENTS_ID),
+    )
+}
+
+/// `PDA(["input_settler_escrow"], settler)` — the settler's config account.
+pub fn settler_escrow_pda() -> Pubkey {
+    Pubkey::find_program_address(&[b"input_settler_escrow"], &LIFI_INTENTS_ID).0
+}
+
+/// The settler's 25-byte config account, captured from mainnet
+/// (`Cj3mSoPJtgi5bubC9rLz8oM1DuXoJj97RMw1uC6ev9zm`): an 8-byte discriminator,
+/// the origin chain id as a `u128`, and the PDA bump.
+pub fn settler_escrow_account() -> Account {
+    let mut data = vec![0u8; 25];
+    data[..8].copy_from_slice(&[0x55, 0x70, 0xa2, 0xd7, 0x16, 0x0d, 0x10, 0x48]);
+    data[8..24].copy_from_slice(&SOLANA_ORIGIN_CHAIN_ID.to_le_bytes());
+    data[24] = Pubkey::find_program_address(&[b"input_settler_escrow"], &LIFI_INTENTS_ID).1;
+    Account {
+        lamports: 1_064_880,
+        data,
+        owner: LIFI_INTENTS_ID,
+        executable: false,
+        rent_epoch: 0,
+    }
+}
+
+/// One `MandateOutput` of a `StandardOrder`.
+#[derive(Clone)]
+pub struct OutputSpec {
+    pub oracle: [u8; 32],
+    pub settler: [u8; 32],
+    pub chain_id: [u8; 32],
+    pub token: [u8; 32],
+    pub amount: [u8; 32],
+    pub recipient: [u8; 32],
+    pub callback: Vec<u8>,
+    pub context: Vec<u8>,
+}
+
+/// A `StandardOrder`, defaulted to the captured route so a test only states the
+/// field it is exercising.
+#[derive(Clone)]
+pub struct OpenParams {
+    pub user: Pubkey,
+    pub nonce: u128,
+    pub origin_chain_id: u128,
+    pub expires: u32,
+    pub fill_deadline: u32,
+    pub input_oracle: Pubkey,
+    pub input_token: Pubkey,
+    pub input_amount: u64,
+    pub outputs: Vec<OutputSpec>,
+}
+
+/// Right-aligns a 20-byte EVM address in a 32-byte word.
+pub fn evm_word(addr: [u8; 20]) -> [u8; 32] {
+    let mut word = [0u8; 32];
+    word[12..].copy_from_slice(&addr);
+    word
+}
+
+/// A 32-byte big-endian `u256`, the way the carrier encodes chain ids.
+pub fn be_u256(value: u64) -> [u8; 32] {
+    let mut word = [0u8; 32];
+    word[24..].copy_from_slice(&value.to_be_bytes());
+    word
+}
+
+/// Base USDC, the destination token of the captured route.
+pub const CAPTURED_DEST_TOKEN: [u8; 20] = [
+    0x83, 0x35, 0x89, 0xfc, 0xd6, 0xed, 0xb6, 0xe0, 0x8f, 0x4c, 0x7c, 0x32, 0xd4, 0xf7, 0x1b, 0x54,
+    0xbd, 0xa0, 0x29, 0x13,
+];
+
+/// The EVM recipient of the captured route.
+pub const CAPTURED_RECIPIENT: [u8; 20] = [
+    0x55, 0x20, 0x08, 0xc0, 0xf6, 0x87, 0x0c, 0x2f, 0x77, 0xe5, 0xcc, 0x1d, 0x2e, 0xb9, 0xbd, 0xff,
+    0x03, 0xe3, 0x0e, 0xa0,
+];
+
+pub const CAPTURED_EXPIRES: u32 = 1_789_755_579;
+pub const CAPTURED_FILL_DEADLINE: u32 = 1_789_589_979;
+pub const CAPTURED_DEST_CHAIN: u64 = 8453;
+pub const CAPTURED_INPUT_AMOUNT: u64 = 19_950_000;
+
+impl OpenParams {
+    /// The captured route with `user`, `input_token` and `input_amount` swapped
+    /// for the ones a test actually funds. Every other field — oracles, settler,
+    /// the exclusive-solver context — is the capture's, so the real settler sees
+    /// the shape it saw on mainnet.
+    pub fn captured(user: Pubkey, input_token: Pubkey, input_amount: u64) -> Self {
+        let mut oracle = [0u8; 32];
+        oracle.copy_from_slice(&FIXTURE_OPEN[156..188]);
+        let mut settler = [0u8; 32];
+        settler.copy_from_slice(&FIXTURE_OPEN[188..220]);
+        let mut output_amount = [0u8; 32];
+        output_amount.copy_from_slice(&FIXTURE_OPEN[284..316]);
+        let mut input_oracle = [0u8; 32];
+        input_oracle.copy_from_slice(&FIXTURE_OPEN[80..112]);
+
+        Self {
+            user,
+            nonce: 2_935_707_422,
+            origin_chain_id: SOLANA_ORIGIN_CHAIN_ID,
+            expires: CAPTURED_EXPIRES,
+            fill_deadline: CAPTURED_FILL_DEADLINE,
+            input_oracle: Pubkey::new_from_array(input_oracle),
+            input_token,
+            input_amount,
+            outputs: vec![OutputSpec {
+                oracle,
+                settler,
+                chain_id: be_u256(CAPTURED_DEST_CHAIN),
+                token: evm_word(CAPTURED_DEST_TOKEN),
+                amount: output_amount,
+                recipient: evm_word(CAPTURED_RECIPIENT),
+                callback: Vec::new(),
+                context: FIXTURE_OPEN[356..393].to_vec(),
+            }],
+        }
+    }
+
+    /// The terms this order commits the deposit address to.
+    pub fn terms(&self) -> Terms {
+        let output = &self.outputs[0];
+        let mut chain = [0u8; 8];
+        chain.copy_from_slice(&output.chain_id[24..]);
+        Terms {
+            dest_chain_id: u64::from_be_bytes(chain),
+            recipient: output.recipient,
+            dest_token: output.token,
+        }
+    }
+}
+
+/// Borsh-encodes `open(order)`, discriminator included.
+pub fn lifi_open_data(params: &OpenParams) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&OPEN_DISCRIMINATOR);
+    data.extend_from_slice(&params.user.to_bytes());
+    data.extend_from_slice(&params.nonce.to_le_bytes());
+    data.extend_from_slice(&params.origin_chain_id.to_le_bytes());
+    data.extend_from_slice(&params.expires.to_le_bytes());
+    data.extend_from_slice(&params.fill_deadline.to_le_bytes());
+    data.extend_from_slice(&params.input_oracle.to_bytes());
+    data.extend_from_slice(&params.input_token.to_bytes());
+    data.extend_from_slice(&params.input_amount.to_le_bytes());
+    data.extend_from_slice(&(params.outputs.len() as u32).to_le_bytes());
+    for output in &params.outputs {
+        data.extend_from_slice(&output.oracle);
+        data.extend_from_slice(&output.settler);
+        data.extend_from_slice(&output.chain_id);
+        data.extend_from_slice(&output.token);
+        data.extend_from_slice(&output.amount);
+        data.extend_from_slice(&output.recipient);
+        data.extend_from_slice(&(output.callback.len() as u32).to_le_bytes());
+        data.extend_from_slice(&output.callback);
+        data.extend_from_slice(&(output.context.len() as u32).to_le_bytes());
+        data.extend_from_slice(&output.context);
+    }
+    data
+}
+
+/// `keccak256(borsh(order))`, the id every settler account derives from.
+pub fn lifi_order_id(open_data: &[u8]) -> [u8; 32] {
+    solana_keccak_hasher::hashv(&[&open_data[8..]]).to_bytes()
+}
+
+pub fn order_context_pda(order_id: &[u8; 32]) -> Pubkey {
+    Pubkey::find_program_address(&[ORDER_CONTEXT_SEED, order_id], &LIFI_INTENTS_ID).0
+}
+
+pub fn consumed_order_pda(order_id: &[u8; 32]) -> Pubkey {
+    Pubkey::find_program_address(&[b"consumed_order", order_id], &LIFI_INTENTS_ID).0
+}
+
+/// The escrow token account the carrier credits: `ATA(order_context, mint)`.
+pub fn lifi_custody_ata(order_id: &[u8; 32], mint: &Pubkey, token_program: &Pubkey) -> Pubkey {
+    derive_associated_token_address(&order_context_pda(order_id), mint, token_program)
+}
+
+/// The eleven accounts `open` takes, in IDL order, with the roles the captured
+/// route used. The PDA signs via CPI and the executor sponsors, so both are
+/// marked in the overrides rather than here.
+pub fn lifi_open_cpi_accounts(
+    sponsor: &Pubkey,
+    user: &Pubkey,
+    mint: &Pubkey,
+    token_program: &Pubkey,
+    order_id: &[u8; 32],
+) -> Vec<AccountMeta> {
+    let order_context = order_context_pda(order_id);
+    vec![
+        AccountMeta::new(*sponsor, false),
+        AccountMeta::new_readonly(*user, false),
+        AccountMeta::new_readonly(settler_escrow_pda(), false),
+        AccountMeta::new(
+            derive_associated_token_address(user, mint, token_program),
+            false,
+        ),
+        AccountMeta::new(order_context, false),
+        AccountMeta::new(consumed_order_pda(order_id), false),
+        AccountMeta::new(
+            derive_associated_token_address(&order_context, mint, token_program),
+            false,
+        ),
+        AccountMeta::new_readonly(*mint, false),
+        AccountMeta::new_readonly(*token_program, false),
+        AccountMeta::new_readonly(pinocchio_associated_token_account::ID.into(), false),
+        AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+    ]
+}
+
+/// Derives the v2 (cross-chain) intent PDA through the program's own commitment
+/// functions, so the harness can never drift from the on-chain encoding.
+#[allow(clippy::too_many_arguments)]
+pub fn derive_intent_pda_v2(
+    program_id: &Pubkey,
+    funder: &Pubkey,
+    mint: &Pubkey,
+    amount_in: u64,
+    executor: &Pubkey,
+    terms: &Terms,
+    nonce: Option<u64>,
+    min_amount: u64,
+) -> Pubkey {
+    let to_addr = |pk: &Pubkey| Address::new_from_array(pk.to_bytes());
+    let salt = salt_v2(&to_addr(funder), terms, nonce);
+    let intent_hash = hash_intent_v2(
+        &to_addr(funder),
+        &to_addr(mint),
+        amount_in,
+        &salt,
+        &to_addr(executor),
+        &to_addr(program_id),
+        min_amount,
+    );
+    Pubkey::find_program_address(&[INTENT_PDA_SEED, intent_hash.as_ref()], program_id).0
+}
+
+/// Serializes `execute_bridge` instruction data.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_bridge_data(
+    flags: u8,
+    amount_in: u64,
+    nonce: u64,
+    min_amount: u64,
+    hint_mask: u8,
+    hints: &[u8],
+    cpi_blocks: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.push(3); // variant execute_bridge
+    data.push(flags);
+    data.extend_from_slice(&amount_in.to_le_bytes());
+    data.extend_from_slice(&nonce.to_le_bytes());
+    data.extend_from_slice(&min_amount.to_le_bytes());
+    data.push(hint_mask);
+    data.extend_from_slice(hints);
+    data.push(cpi_blocks.len() as u8);
+    for block in cpi_blocks {
+        data.extend_from_slice(block);
+    }
+    data
+}
+
+/// Builds an SPL-source `execute_bridge` instruction: the v1 header, the source
+/// ATA, the custody slot, then each CPI's accounts.
+#[allow(clippy::too_many_arguments)]
+pub fn build_execute_bridge_instruction(
+    program_id: Pubkey,
+    executor: Pubkey,
+    pda: Pubkey,
+    funder: Pubkey,
+    token_program: Pubkey,
+    pda_ata: Pubkey,
+    custody: Pubkey,
+    cpi_accounts: Vec<AccountMeta>,
+    data: Vec<u8>,
+) -> Instruction {
+    let mut metas = vec![
+        AccountMeta::new(executor, true),
+        AccountMeta::new(pda, false),
+        AccountMeta::new_readonly(funder, false),
+        AccountMeta::new_readonly(token_program, false),
+        AccountMeta::new(pda_ata, false),
+        AccountMeta::new(custody, false),
+    ];
+    metas.extend(cpi_accounts);
+    Instruction::new_with_bytes(program_id, &data, metas)
+}

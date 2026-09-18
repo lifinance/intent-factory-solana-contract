@@ -1,0 +1,175 @@
+//! Property tests for the `execute_bridge` parsers. Host-only, no SBF or
+//! mollusk: `cargo test --test proptest_bridge`.
+//!
+//! The important one is `bridge_scan_matches_the_execute_parser_mirror`.
+//! `execute`'s CPI parser is inlined in the audited instruction and can only be
+//! pinned by an off-chain copy (`parser_mirror`, see its module docs).
+//! `execute_bridge` has a real parser — `cpi_scan::scan_framing` — so it can be
+//! held against that same mirror directly, on arbitrary bytes. Variant 3
+//! therefore gets the drift-proof pin variant 0 never could have: if the two ever
+//! disagree about which byte strings are a valid CPI section, this fails.
+
+use intent_factory::bridge::commitment::{Hints, HINT_ALL, HINT_CHAIN, HINT_RECIPIENT, HINT_TOKEN};
+use intent_factory::bridge::cpi_scan::{read_overrides, scan_framing};
+use intent_factory::bridge::lifi_intents::LifiIntents;
+use intent_factory::bridge::prefix::parse_prefix;
+use intent_factory::bridge::Arm;
+use intent_factory::constants::{MAX_ACC_PER_CPI, MAX_CPI_NB, MAX_OVERRIDE_PER_CPI};
+use intent_factory::parser_mirror::{parse_cpi_section, serialize_cpi_section, CpiSpec};
+use proptest::prelude::*;
+
+/// A CPI section as the mirror describes it, with positions constrained to the
+/// block's own account count.
+fn cpi_spec() -> impl Strategy<Value = CpiSpec> {
+    (1u8..=MAX_ACC_PER_CPI).prop_flat_map(|acc_count| {
+        (
+            Just(acc_count),
+            prop::collection::vec(
+                (0u8..acc_count, any::<u8>()),
+                0..=MAX_OVERRIDE_PER_CPI as usize,
+            ),
+            0usize..64,
+        )
+            .prop_map(|(acc_count, overrides, inner_data_len)| CpiSpec {
+                acc_count,
+                overrides,
+                inner_data_len,
+            })
+    })
+}
+
+proptest! {
+    /// The new scanner accepts exactly the byte strings `execute`'s parser
+    /// accepts, and records the same framing for each block.
+    #[test]
+    fn bridge_scan_matches_the_execute_parser_mirror(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
+        let mirror = parse_cpi_section(&bytes);
+
+        // The mirror reads `cpi_count` itself; `scan_framing` takes it as an
+        // argument because the bridge prefix has already consumed it.
+        let scanned = match bytes.first() {
+            Some(&cpi_count) if (1..=MAX_CPI_NB).contains(&cpi_count) => {
+                scan_framing(&bytes, 1, cpi_count).ok()
+            }
+            _ => None,
+        };
+
+        prop_assert_eq!(mirror.is_ok(), scanned.is_some());
+
+        if let (Ok(specs), Some(framing)) = (mirror, scanned) {
+            prop_assert_eq!(specs.len(), framing.count as usize);
+            for (i, spec) in specs.iter().enumerate() {
+                let block = &framing.blocks[i];
+                prop_assert_eq!(spec.acc_count, block.acc_count);
+                prop_assert_eq!(spec.overrides.len(), block.override_count as usize);
+                prop_assert_eq!(spec.inner_data_len, block.data_end - block.data_start);
+
+                let pairs = read_overrides(&bytes, block).unwrap();
+                for (j, pair) in spec.overrides.iter().enumerate() {
+                    prop_assert_eq!(*pair, pairs[j]);
+                }
+            }
+        }
+    }
+
+    /// Any section the mirror can lay out, the scanner reads back identically.
+    #[test]
+    fn bridge_scan_roundtrips_a_serialized_section(
+        specs in prop::collection::vec(cpi_spec(), 1..=MAX_CPI_NB as usize)
+    ) {
+        let bytes = serialize_cpi_section(&specs);
+        let framing = scan_framing(&bytes, 1, specs.len() as u8).unwrap();
+
+        prop_assert_eq!(framing.count as usize, specs.len());
+        for (i, spec) in specs.iter().enumerate() {
+            let block = &framing.blocks[i];
+            prop_assert_eq!(spec.acc_count, block.acc_count);
+            prop_assert_eq!(spec.inner_data_len, block.data_end - block.data_start);
+        }
+    }
+
+    /// Appending junk to a valid section is always refused — the exact-consumption
+    /// guard `execute.rs:253` enforces, on the new parser.
+    #[test]
+    fn bridge_scan_refuses_trailing_bytes(
+        specs in prop::collection::vec(cpi_spec(), 1..=4),
+        tail in prop::collection::vec(any::<u8>(), 1..8),
+    ) {
+        let mut bytes = serialize_cpi_section(&specs);
+        prop_assert!(scan_framing(&bytes, 1, specs.len() as u8).is_ok());
+        bytes.extend_from_slice(&tail);
+        prop_assert!(scan_framing(&bytes, 1, specs.len() as u8).is_err());
+    }
+
+    /// The prefix parser never panics, whatever it is handed.
+    #[test]
+    fn bridge_prefix_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..128)) {
+        let _ = parse_prefix(&bytes);
+    }
+
+    /// Every prefix the program can emit reads back identically, and the returned
+    /// cursor lands exactly where the hints end.
+    #[test]
+    fn bridge_prefix_roundtrips(
+        perpetual in any::<bool>(),
+        amount_in in any::<u64>(),
+        nonce in any::<u64>(),
+        min_amount in any::<u64>(),
+        mask in 0u8..=HINT_ALL,
+        chain in any::<u64>(),
+        recipient in prop::array::uniform32(any::<u8>()),
+        token in prop::array::uniform32(any::<u8>()),
+        cpi_count in 1u8..=MAX_CPI_NB,
+    ) {
+        let flags = u8::from(perpetual);
+        let nonce = if perpetual { 0 } else { nonce };
+
+        let mut bytes = vec![flags];
+        bytes.extend_from_slice(&amount_in.to_le_bytes());
+        bytes.extend_from_slice(&nonce.to_le_bytes());
+        bytes.extend_from_slice(&min_amount.to_le_bytes());
+        bytes.push(mask);
+        if mask & HINT_CHAIN != 0 { bytes.extend_from_slice(&chain.to_le_bytes()); }
+        if mask & HINT_RECIPIENT != 0 { bytes.extend_from_slice(&recipient); }
+        if mask & HINT_TOKEN != 0 { bytes.extend_from_slice(&token); }
+        bytes.push(cpi_count);
+
+        let (prefix, cursor) = parse_prefix(&bytes).unwrap();
+        prop_assert_eq!(cursor, bytes.len());
+        prop_assert_eq!(prefix.amount_in, amount_in);
+        prop_assert_eq!(prefix.min_amount, min_amount);
+        prop_assert_eq!(prefix.cpi_count, cpi_count);
+        prop_assert_eq!(prefix.is_perpetual(), perpetual);
+        prop_assert_eq!(prefix.nonce_for_salt(), if perpetual { None } else { Some(nonce) });
+
+        let expected = Hints {
+            mask,
+            dest_chain_id: if mask & HINT_CHAIN != 0 { chain } else { 0 },
+            recipient: if mask & HINT_RECIPIENT != 0 { recipient } else { [0u8; 32] },
+            dest_token: if mask & HINT_TOKEN != 0 { token } else { [0u8; 32] },
+        };
+        prop_assert_eq!(prefix.hints.mask, expected.mask);
+        prop_assert_eq!(prefix.hints.dest_chain_id, expected.dest_chain_id);
+        prop_assert_eq!(prefix.hints.recipient, expected.recipient);
+        prop_assert_eq!(prefix.hints.dest_token, expected.dest_token);
+    }
+
+    /// The carrier decoder never panics on arbitrary input — it is fed bytes the
+    /// solver assembled, so a panic would be a denial of service on a funded
+    /// bundle rather than a clean refusal.
+    #[test]
+    fn lifi_open_decode_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
+        let _ = LifiIntents::decode(&bytes);
+    }
+
+    /// Prefixing the real discriminator does not change that: the decoder still
+    /// either parses or refuses.
+    #[test]
+    fn lifi_open_decode_never_panics_with_a_valid_discriminator(
+        tail in prop::collection::vec(any::<u8>(), 0..512)
+    ) {
+        let mut bytes = vec![0xe4, 0xdc, 0x9b, 0x47, 0xc7, 0xbd, 0x3c, 0x2d];
+        bytes.extend_from_slice(&tail);
+        let _ = LifiIntents::decode(&bytes);
+    }
+}

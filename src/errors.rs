@@ -22,6 +22,41 @@ pub enum IntentSolverError {
     InvalidDestinationAta = 16,
     DuplicateTransferDestination = 17,
     SignerNotWritable = 18,
+    // --- execute_bridge (variant 3) ------------------------------------------
+    // Appended, never renumbered: the codes are the wire contract with the TS
+    // client and the README error table.
+    /// `flags` carries a bit other than `FLAG_PERPETUAL`, or a perpetual intent
+    /// carries a non-zero nonce.
+    InvalidBridgeFlags = 19,
+    /// `hint_mask` carries a bit outside `HINT_ALL`.
+    InvalidHintMask = 20,
+    /// A hint was supplied for a term the carrier arm binds itself.
+    HintNotAllowed = 21,
+    /// The arm cannot bind a term and no hint supplied it.
+    MissingTermHint = 22,
+    /// No CPI in the batch targets a registered carrier program.
+    NoCarrierCpi = 23,
+    /// More than one CPI targets a registered carrier program.
+    MultipleCarrierCpis = 24,
+    /// The carrier CPI's instruction data is too short for a discriminator, or
+    /// the discriminator is not one this arm decodes.
+    UnknownCarrierInstruction = 25,
+    /// The carrier instruction data does not match the layout this arm decodes.
+    MalformedCarrierData = 26,
+    /// A decoded carrier field contradicts the intent (source, mint, origin).
+    CarrierDataMismatch = 27,
+    /// A carrier CPI account slot is not the account the intent requires.
+    CarrierAccountMismatch = 28,
+    /// The carrier receives less than the intent's committed minimum.
+    BridgeAmountBelowMin = 29,
+    /// The carrier's fill deadline has already passed.
+    BridgeDeadlineExpired = 30,
+    /// The carrier's fill deadline is after its expiry.
+    BridgeDeadlineOrder = 31,
+    /// The custody account slot is not the account derived from the route.
+    CustodyAccountMismatch = 32,
+    /// Custody received a different amount than the carrier instruction declared.
+    CustodyDeltaMismatch = 33,
 }
 
 impl From<IntentSolverError> for ProgramError {

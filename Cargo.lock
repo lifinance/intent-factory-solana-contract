@@ -1197,6 +1197,8 @@ dependencies = [
  "sha2 0.10.9",
  "solana-account",
  "solana-instruction",
+ "solana-keccak-hasher",
+ "solana-program-error",
  "solana-program-option",
  "solana-pubkey 4.1.0",
  "solana-rent",

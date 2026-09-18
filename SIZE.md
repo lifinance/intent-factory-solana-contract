@@ -4,6 +4,7 @@ This document describes transaction-byte sizing for **this program only**:
 
 - `execute` (`variant = 0`)
 - `refund` (`variant = 1`)
+- `execute_bridge` (`variant = 3`)
 
 Primary focus is `execute` because CPI routing makes it the tight path.
 
@@ -93,6 +94,51 @@ Rule of thumb:
 
 - without per-tx ALT for swap keys, each new swap key usually costs ~`33` tx bytes (`32` key + `1` account index)
 - with per-tx ALT, each new swap key is usually ~`2` tx bytes (`1` lookup index + `1` account index), plus one-time ALT overhead
+
+---
+
+## `execute_bridge` instruction bytes
+
+`execute_bridge` carries no salt — it is recomputed from the carrier's own bytes — but it may carry
+term hints, so its data length is:
+
+```text
+execute_bridge_ix_data_len = 28 + H + Σ_j (4 + 2·V_j + D_j)
+```
+
+- `28` = variant(1) + flags(1) + amount_in(8) + nonce(8) + min_amount(8) + hint_mask(1) + cpi_count(1)
+- `H` = `8·b0 + 32·b1 + 32·b2` for the set hint bits (chain, recipient, token); `0` for a carrier that
+  binds every term, which is the only carrier registered today
+- per CPI `j`: `acc_count(1) + override_count(1) + 2·V_j + inner_data_len(2) + D_j`
+
+Compared with `execute` (`43 + 8T + …`), the fixed prefix is 14 bytes smaller: the 32-byte salt is
+replaced by an 8-byte nonce, and the transfer-check section is a single implicit slot.
+
+Account count:
+
+```text
+N_accounts = 4 + I_spl + 1 + Σ_j acc_count_j
+```
+
+where `I_spl = 1` when the source is SPL, and the `+1` is the custody slot.
+
+### Measured: lifiIntents, 20 USDC Solana → Base
+
+From the captured sponsored route (`tests/fixtures/lifi_intents_open_sponsored.bin`), wrapped by
+`execute_bridge` with LiFi's fee transfer as a second CPI:
+
+| | |
+|---|---|
+| Carrier route as returned by `li.quest` | 1,171 B, 2 signers, 0 lookup tables |
+| `open` instruction data | 393 B, 12 accounts (callee + 11) |
+| Fee `TransferChecked` | 10 B, 5 accounts |
+| `execute_bridge` ix data | 461 B = 28 + (4+2+393) + (4+2+10) |
+| **Wrapped v0 transaction** | **1,109 B** — 123 B of headroom, no lookup table |
+| Compute units | 113,164 (the bare `open` costs 51,609 on mainnet) |
+
+The wrap is *smaller* than the route it wraps: IF drops one transaction signature (the PDA signs
+through the CPI rather than the transaction), the ComputeBudget pair and the tracking instruction,
+which more than pays for the `execute_bridge` envelope.
 
 ---
 

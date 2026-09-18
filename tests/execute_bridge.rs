@@ -1,0 +1,696 @@
+//! `execute_bridge` (variant 3) against the real lifiIntents settler.
+//!
+//! The happy path runs LiFi's actual mainnet `InputSettlerEscrow` ELF, so the
+//! account constraints, the order encoding and the escrow derivation are the
+//! carrier's own rather than a mock's. Every refusal case below starts from that
+//! same working execution and changes exactly one thing, which is what makes the
+//! error each one pins meaningful.
+
+mod helpers;
+
+use helpers::*;
+use intent_factory::errors::IntentSolverError;
+use mollusk_svm::result::Check;
+use mollusk_svm::Mollusk;
+use solana_account::Account;
+use solana_instruction::{AccountMeta, Instruction};
+use solana_program_error::ProgramError;
+use solana_pubkey::Pubkey;
+
+/// What `Scenario::build` hands back: the configured runtime, the instruction,
+/// the account set, and the two addresses tests assert against.
+type BuiltScenario = (Mollusk, Instruction, Vec<(Pubkey, Account)>, Pubkey, Pubkey);
+
+const AMOUNT_IN: u64 = 20_000_000;
+const DECIMALS: u8 = 6;
+
+/// A funded, working cross-chain execution, with the knobs the refusal tests
+/// turn. Defaults are the captured route with a single `open` CPI that pulls the
+/// whole deposit.
+struct Scenario {
+    program_id: Pubkey,
+    executor: Pubkey,
+    funder: Pubkey,
+    mint: Pubkey,
+    token_program: Pubkey,
+    amount_in: u64,
+    min_amount: u64,
+    input_amount: u64,
+    flags: u8,
+    nonce: u64,
+    hint_mask: u8,
+    hints: Vec<u8>,
+    clock: i64,
+    /// Mutates the order after it is built from the capture.
+    order_tweak: Option<Box<dyn Fn(&mut OpenParams)>>,
+    /// Mutates the encoded `open` data after Borsh encoding.
+    data_tweak: Option<Box<dyn Fn(&mut Vec<u8>)>>,
+    /// Replaces the custody account passed in the outer slot.
+    custody_override: Option<Pubkey>,
+    /// Replaces the terms the deposit address is derived from, so a test can
+    /// mint an intent that promises something the route does not deliver.
+    committed_terms: Option<intent_factory::bridge::commitment::Terms>,
+    /// Sends a different nonce than the address was derived from, i.e. the
+    /// caller claims an intent the funds do not belong to.
+    wire_nonce: Option<u64>,
+    /// Same, for the perpetual flag.
+    wire_flags: Option<u8>,
+    /// Extra instruction-data bytes appended after the CPI section.
+    data_tail: Vec<u8>,
+    /// Appends another CPI block plus its accounts.
+    extra_cpi: Option<(Vec<u8>, Vec<AccountMeta>)>,
+    /// Drops the carrier CPI entirely.
+    drop_carrier: bool,
+}
+
+impl Scenario {
+    fn new() -> Self {
+        let token_program = mollusk_svm_programs_token::token::ID;
+        Self {
+            program_id: Pubkey::new_unique(),
+            executor: Pubkey::new_unique(),
+            funder: Pubkey::new_unique(),
+            mint: Pubkey::new_unique(),
+            token_program,
+            amount_in: AMOUNT_IN,
+            min_amount: AMOUNT_IN,
+            input_amount: AMOUNT_IN,
+            flags: 0,
+            nonce: 42,
+            hint_mask: 0,
+            hints: Vec::new(),
+            clock: i64::from(CAPTURED_FILL_DEADLINE) - 3600,
+            order_tweak: None,
+            data_tweak: None,
+            custody_override: None,
+            committed_terms: None,
+            wire_nonce: None,
+            wire_flags: None,
+            data_tail: Vec::new(),
+            extra_cpi: None,
+            drop_carrier: false,
+        }
+    }
+
+    fn order(&self) -> OpenParams {
+        let pda = self.pda_placeholder();
+        let mut params = OpenParams::captured(pda, self.mint, self.input_amount);
+        if let Some(tweak) = &self.order_tweak {
+            tweak(&mut params);
+        }
+        params
+    }
+
+    /// The PDA depends on the terms, which depend on the order, which names the
+    /// PDA — so the address is derived from the *committed* terms and the order
+    /// is then written to name it. Both sides therefore agree unless a test
+    /// deliberately makes them disagree.
+    fn pda_placeholder(&self) -> Pubkey {
+        let terms = self.committed_terms.unwrap_or_else(|| {
+            OpenParams::captured(Pubkey::default(), self.mint, self.input_amount).terms()
+        });
+        derive_intent_pda_v2(
+            &self.program_id,
+            &self.funder,
+            &self.mint,
+            self.amount_in,
+            &self.executor,
+            &terms,
+            if self.flags & 1 != 0 {
+                None
+            } else {
+                Some(self.nonce)
+            },
+            self.min_amount,
+        )
+    }
+
+    fn open_data(&self) -> Vec<u8> {
+        let mut data = lifi_open_data(&self.order());
+        if let Some(tweak) = &self.data_tweak {
+            tweak(&mut data);
+        }
+        data
+    }
+
+    fn build(&self) -> BuiltScenario {
+        let pda = self.pda_placeholder();
+        let open_data = self.open_data();
+        let order_id = lifi_order_id(&open_data);
+        let pda_ata = derive_associated_token_address(&pda, &self.mint, &self.token_program);
+        let custody = lifi_custody_ata(&order_id, &self.mint, &self.token_program);
+        let order_context = order_context_pda(&order_id);
+        let consumed = consumed_order_pda(&order_id);
+
+        let mut cpi_blocks = Vec::new();
+        let mut cpi_accounts = Vec::new();
+        if !self.drop_carrier {
+            cpi_blocks.push(cpi_block(12, &[(1, 0b11), (2, 0b10)], &open_data));
+            cpi_accounts.push(AccountMeta::new_readonly(LIFI_INTENTS_ID, false));
+            cpi_accounts.extend(lifi_open_cpi_accounts(
+                &self.executor,
+                &pda,
+                &self.mint,
+                &self.token_program,
+                &order_id,
+            ));
+        }
+        if let Some((block, metas)) = &self.extra_cpi {
+            cpi_blocks.push(block.clone());
+            cpi_accounts.extend(metas.clone());
+        }
+
+        let mut data = execute_bridge_data(
+            self.wire_flags.unwrap_or(self.flags),
+            self.amount_in,
+            self.wire_nonce.unwrap_or(self.nonce),
+            self.min_amount,
+            self.hint_mask,
+            &self.hints,
+            &cpi_blocks,
+        );
+        data.extend_from_slice(&self.data_tail);
+
+        let instruction = build_execute_bridge_instruction(
+            self.program_id,
+            self.executor,
+            pda,
+            self.funder,
+            self.token_program,
+            pda_ata,
+            self.custody_override.unwrap_or(custody),
+            cpi_accounts,
+            data,
+        );
+
+        let mut mollusk = Mollusk::new(&self.program_id, "intent_factory");
+        mollusk_svm_programs_token::token::add_program(&mut mollusk);
+        mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+        add_settler_program(&mut mollusk);
+        mollusk.sysvars.clock.unix_timestamp = self.clock;
+
+        let accounts = vec![
+            (
+                self.executor,
+                Account::new(1_000_000_000, 0, &solana_sdk_ids::system_program::ID),
+            ),
+            (pda, Account::default()),
+            (self.funder, empty_account()),
+            mollusk_svm_programs_token::token::keyed_account(),
+            (
+                pda_ata,
+                token_account(&pda, &self.mint, self.amount_in, &self.token_program),
+            ),
+            (custody, Account::default()),
+            (self.custody_override.unwrap_or(custody), Account::default()),
+            settler_keyed_account(),
+            (settler_escrow_pda(), settler_escrow_account()),
+            (order_context, Account::default()),
+            (consumed, Account::default()),
+            (self.mint, mint_account(DECIMALS, &self.token_program)),
+            mollusk_svm_programs_token::associated_token::keyed_account(),
+            (
+                solana_sdk_ids::system_program::ID,
+                executable_system_program_account(),
+            ),
+        ];
+
+        (mollusk, instruction, accounts, pda, custody)
+    }
+
+    fn expect_err(&self, error: IntentSolverError) {
+        let (mollusk, ix, accounts, _, _) = self.build();
+        mollusk.process_and_validate_instruction(
+            &ix,
+            &accounts,
+            &[Check::err(ProgramError::Custom(error as u32))],
+        );
+    }
+
+    fn expect_program_err(&self, error: ProgramError) {
+        let (mollusk, ix, accounts, _, _) = self.build();
+        mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::err(error)]);
+    }
+}
+
+fn token_amount(data: &[u8]) -> u64 {
+    u64::from_le_bytes(data[64..72].try_into().unwrap())
+}
+
+// ---------------------------------------------------------------------------
+// Fixture provenance
+// ---------------------------------------------------------------------------
+
+/// The settler is upgradeable, so the program these tests prove things against
+/// can change upstream. Pinning its bytes means a swapped fixture is a failure
+/// here rather than a silent change of what "tested against the real carrier"
+/// means. See `scripts/dump-settler.sh`.
+#[test]
+fn settler_elf_sha256_is_pinned() {
+    use sha2::{Digest, Sha256};
+    let expected: [u8; 32] = [
+        0xc0, 0x96, 0xbc, 0x41, 0xfb, 0x86, 0x4a, 0x72, 0x27, 0x8a, 0x99, 0x9b, 0xe8, 0xd7, 0xc3,
+        0x71, 0xcf, 0xcc, 0x85, 0x1d, 0x91, 0x87, 0xb9, 0xc7, 0x0a, 0x8e, 0xa1, 0x44, 0xbc, 0xa7,
+        0x7d, 0xa1,
+    ];
+    assert_eq!(&Sha256::digest(SETTLER_ELF)[..], &expected[..]);
+    assert_eq!(SETTLER_ELF.len(), 480_792);
+}
+
+/// Closes the gap between "an order this harness encoded" and "an order LiFi's
+/// order service produced".
+///
+/// Every execution test below builds its order with `lifi_open_data`, because the
+/// captured order names a PDA that cannot be the one under test (a v2 address is
+/// a function of the commitment, so an order minted before the scheme existed can
+/// never satisfy `user == pda`). That makes the encoder the single point where
+/// these tests could agree with themselves and disagree with production — so it
+/// is pinned here: fed the captured order's own fields, it must reproduce the
+/// captured bytes exactly.
+#[test]
+fn the_order_encoder_reproduces_the_captured_bytes() {
+    let user = Pubkey::new_from_array(FIXTURE_OPEN[8..40].try_into().unwrap());
+    let input_token = Pubkey::new_from_array(FIXTURE_OPEN[112..144].try_into().unwrap());
+    let input_amount = u64::from_le_bytes(FIXTURE_OPEN[144..152].try_into().unwrap());
+
+    let params = OpenParams::captured(user, input_token, input_amount);
+    assert_eq!(
+        lifi_open_data(&params),
+        FIXTURE_OPEN,
+        "harness encoder diverged from the order LiFi actually produced"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Happy path
+// ---------------------------------------------------------------------------
+
+/// The whole mechanism, end to end, against LiFi's real settler: the deposit is
+/// drawn, the carrier's escrow receives exactly what its instruction declared,
+/// the source ATA is closed, and the order is recorded on-chain.
+#[test]
+fn execute_bridge_opens_a_lifi_intents_order() {
+    let scenario = Scenario::new();
+    let (mollusk, ix, accounts, pda, custody) = scenario.build();
+    let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+
+    let find = |key: &Pubkey| {
+        result
+            .resulting_accounts
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, a)| a)
+            .unwrap()
+    };
+
+    // The carrier's escrow holds the deposit.
+    assert_eq!(token_amount(&find(&custody).data), AMOUNT_IN);
+
+    // The intent's source ATA is drained and closed, and the vault holds nothing.
+    let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
+    let source = find(&pda_ata);
+    assert_eq!(source.lamports, 0);
+    assert!(source.data.is_empty());
+    assert_eq!(find(&pda).lamports, 0);
+
+    // The settler recorded the order, so a replay cannot open it twice.
+    let order_id = lifi_order_id(&scenario.open_data());
+    assert!(!find(&consumed_order_pda(&order_id)).data.is_empty());
+
+    println!(
+        "execute_bridge (lifiIntents open): {} compute units",
+        result.compute_units_consumed
+    );
+    assert!(
+        result.compute_units_consumed < 250_000,
+        "compute budget regressed: {}",
+        result.compute_units_consumed
+    );
+}
+
+/// The production shape: LiFi's fee is taken from the source ATA before the
+/// carrier pulls the rest, so `amount_in` exceeds what reaches the escrow.
+#[test]
+fn execute_bridge_allows_a_fee_cpi_alongside_the_carrier() {
+    const FEE: u64 = 50_000;
+    let mut scenario = Scenario::new();
+    scenario.input_amount = AMOUNT_IN - FEE;
+    scenario.min_amount = AMOUNT_IN - FEE;
+
+    let fee_ata = Pubkey::new_unique();
+    let pda = scenario.pda_placeholder();
+    let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
+
+    // `TransferChecked`: amount, decimals; authority is the PDA at slice index 4.
+    let mut fee_data = vec![12u8];
+    fee_data.extend_from_slice(&FEE.to_le_bytes());
+    fee_data.push(DECIMALS);
+    scenario.extra_cpi = Some((
+        cpi_block(5, &[(4, 0b10)], &fee_data),
+        vec![
+            AccountMeta::new_readonly(scenario.token_program, false),
+            AccountMeta::new(pda_ata, false),
+            AccountMeta::new_readonly(scenario.mint, false),
+            AccountMeta::new(fee_ata, false),
+            AccountMeta::new_readonly(pda, false),
+        ],
+    ));
+
+    let (mollusk, ix, mut accounts, _, custody) = scenario.build();
+    accounts.push((
+        fee_ata,
+        token_account(
+            &Pubkey::new_unique(),
+            &scenario.mint,
+            0,
+            &scenario.token_program,
+        ),
+    ));
+    let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+
+    let find = |key: &Pubkey| {
+        result
+            .resulting_accounts
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, a)| a)
+            .unwrap()
+    };
+    assert_eq!(token_amount(&find(&custody).data), AMOUNT_IN - FEE);
+    assert_eq!(token_amount(&find(&fee_ata).data), FEE);
+}
+
+// ---------------------------------------------------------------------------
+// The commitment: a route that delivers elsewhere cannot be executed
+// ---------------------------------------------------------------------------
+
+/// The core property. The intent was minted promising delivery to one recipient;
+/// the route in front of the program delivers to another. Nothing compares the
+/// two — the address simply does not derive, so the funds are unreachable.
+#[test]
+fn a_different_recipient_derives_a_different_address() {
+    let mut scenario = Scenario::new();
+    let mut promised = OpenParams::captured(Pubkey::default(), scenario.mint, AMOUNT_IN).terms();
+    promised.recipient = evm_word([0xEE; 20]);
+    scenario.committed_terms = Some(promised);
+    scenario.expect_err(IntentSolverError::InvalidPda);
+}
+
+#[test]
+fn a_different_destination_chain_derives_a_different_address() {
+    let mut scenario = Scenario::new();
+    let mut promised = OpenParams::captured(Pubkey::default(), scenario.mint, AMOUNT_IN).terms();
+    promised.dest_chain_id = 42161;
+    scenario.committed_terms = Some(promised);
+    scenario.expect_err(IntentSolverError::InvalidPda);
+}
+
+#[test]
+fn a_different_destination_token_derives_a_different_address() {
+    let mut scenario = Scenario::new();
+    let mut promised = OpenParams::captured(Pubkey::default(), scenario.mint, AMOUNT_IN).terms();
+    promised.dest_token = evm_word([0xAB; 20]);
+    scenario.committed_terms = Some(promised);
+    scenario.expect_err(IntentSolverError::InvalidPda);
+}
+
+#[test]
+fn a_different_nonce_derives_a_different_address() {
+    let mut scenario = Scenario::new();
+    // The address commits to nonce 42; the caller presents 43.
+    scenario.wire_nonce = Some(scenario.nonce + 1);
+    scenario.expect_err(IntentSolverError::InvalidPda);
+}
+
+#[test]
+fn flipping_the_perpetual_flag_derives_a_different_address() {
+    let mut scenario = Scenario::new();
+    // The address commits to a nonced intent; the caller presents it as
+    // perpetual, which hashes no nonce at all.
+    scenario.wire_flags = Some(1);
+    scenario.wire_nonce = Some(0);
+    scenario.expect_err(IntentSolverError::InvalidPda);
+}
+
+// ---------------------------------------------------------------------------
+// Carrier binds
+// ---------------------------------------------------------------------------
+
+#[test]
+fn refuses_an_order_that_spends_another_account() {
+    let mut scenario = Scenario::new();
+    let stranger = Pubkey::new_unique();
+    scenario.order_tweak = Some(Box::new(move |params| params.user = stranger));
+    scenario.expect_err(IntentSolverError::CarrierDataMismatch);
+}
+
+#[test]
+fn refuses_an_order_on_another_mint() {
+    let mut scenario = Scenario::new();
+    let other = Pubkey::new_unique();
+    scenario.order_tweak = Some(Box::new(move |params| params.input_token = other));
+    scenario.expect_err(IntentSolverError::CarrierDataMismatch);
+}
+
+#[test]
+fn refuses_an_order_from_another_origin_chain() {
+    let mut scenario = Scenario::new();
+    scenario.order_tweak = Some(Box::new(|params| params.origin_chain_id = 1));
+    scenario.expect_err(IntentSolverError::CarrierDataMismatch);
+}
+
+#[test]
+fn refuses_an_order_that_pulls_less_than_the_committed_minimum() {
+    let mut scenario = Scenario::new();
+    scenario.input_amount = AMOUNT_IN - 1;
+    scenario.expect_err(IntentSolverError::BridgeAmountBelowMin);
+}
+
+#[test]
+fn refuses_an_order_whose_fill_window_has_closed() {
+    let mut scenario = Scenario::new();
+    scenario.clock = i64::from(CAPTURED_FILL_DEADLINE);
+    scenario.expect_err(IntentSolverError::BridgeDeadlineExpired);
+}
+
+#[test]
+fn refuses_an_order_whose_deadlines_are_inverted() {
+    let mut scenario = Scenario::new();
+    scenario.order_tweak = Some(Box::new(|params| {
+        params.expires = params.fill_deadline - 1;
+    }));
+    scenario.expect_err(IntentSolverError::BridgeDeadlineOrder);
+}
+
+#[test]
+fn refuses_a_multi_output_order() {
+    let mut scenario = Scenario::new();
+    scenario.order_tweak = Some(Box::new(|params| {
+        let extra = params.outputs[0].clone();
+        params.outputs.push(extra);
+    }));
+    scenario.expect_err(IntentSolverError::MalformedCarrierData);
+}
+
+#[test]
+fn refuses_an_order_carrying_a_destination_call() {
+    let mut scenario = Scenario::new();
+    scenario.order_tweak = Some(Box::new(|params| {
+        params.outputs[0].callback = vec![0xAB];
+    }));
+    scenario.expect_err(IntentSolverError::MalformedCarrierData);
+}
+
+#[test]
+fn refuses_a_foreign_carrier_instruction() {
+    let mut scenario = Scenario::new();
+    scenario.data_tweak = Some(Box::new(|data| data[0] ^= 0xFF));
+    scenario.expect_err(IntentSolverError::UnknownCarrierInstruction);
+}
+
+#[test]
+fn refuses_trailing_bytes_in_the_carrier_payload() {
+    let mut scenario = Scenario::new();
+    scenario.data_tweak = Some(Box::new(|data| data.push(0)));
+    scenario.expect_err(IntentSolverError::MalformedCarrierData);
+}
+
+#[test]
+fn refuses_a_sponsor_that_is_not_the_executor() {
+    let mut scenario = Scenario::new();
+    let stranger = Pubkey::new_unique();
+    let (mollusk, _, accounts, pda, _) = scenario.build();
+    let _ = (mollusk, accounts, pda);
+
+    // Rebuild with the sponsor slot pointed at a third party: the executor's
+    // rent would be paid by — and refunded to — someone else.
+    scenario.custody_override = None;
+    let pda = scenario.pda_placeholder();
+    let open_data = scenario.open_data();
+    let order_id = lifi_order_id(&open_data);
+    let mut metas = vec![AccountMeta::new_readonly(LIFI_INTENTS_ID, false)];
+    let mut inner = lifi_open_cpi_accounts(
+        &scenario.executor,
+        &pda,
+        &scenario.mint,
+        &scenario.token_program,
+        &order_id,
+    );
+    inner[0] = AccountMeta::new(stranger, false);
+    metas.extend(inner);
+
+    let data = execute_bridge_data(
+        0,
+        scenario.amount_in,
+        scenario.nonce,
+        scenario.min_amount,
+        0,
+        &[],
+        &[cpi_block(12, &[(1, 0b11), (2, 0b10)], &open_data)],
+    );
+    let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
+    let custody = lifi_custody_ata(&order_id, &scenario.mint, &scenario.token_program);
+    let ix = build_execute_bridge_instruction(
+        scenario.program_id,
+        scenario.executor,
+        pda,
+        scenario.funder,
+        scenario.token_program,
+        pda_ata,
+        custody,
+        metas,
+        data,
+    );
+
+    let mut mollusk = Mollusk::new(&scenario.program_id, "intent_factory");
+    mollusk_svm_programs_token::token::add_program(&mut mollusk);
+    mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
+    add_settler_program(&mut mollusk);
+    mollusk.sysvars.clock.unix_timestamp = scenario.clock;
+
+    let accounts = vec![
+        (
+            scenario.executor,
+            Account::new(1_000_000_000, 0, &solana_sdk_ids::system_program::ID),
+        ),
+        (pda, Account::default()),
+        (scenario.funder, empty_account()),
+        mollusk_svm_programs_token::token::keyed_account(),
+        (
+            pda_ata,
+            token_account(
+                &pda,
+                &scenario.mint,
+                scenario.amount_in,
+                &scenario.token_program,
+            ),
+        ),
+        (custody, Account::default()),
+        settler_keyed_account(),
+        (settler_escrow_pda(), settler_escrow_account()),
+        (order_context_pda(&order_id), Account::default()),
+        (consumed_order_pda(&order_id), Account::default()),
+        (
+            scenario.mint,
+            mint_account(DECIMALS, &scenario.token_program),
+        ),
+        mollusk_svm_programs_token::associated_token::keyed_account(),
+        (
+            solana_sdk_ids::system_program::ID,
+            executable_system_program_account(),
+        ),
+        (stranger, empty_account()),
+    ];
+
+    mollusk.process_and_validate_instruction(
+        &ix,
+        &accounts,
+        &[Check::err(ProgramError::Custom(
+            IntentSolverError::CarrierAccountMismatch as u32,
+        ))],
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Custody
+// ---------------------------------------------------------------------------
+
+/// The custody slot is re-derived from the order, so pointing it at any other
+/// account is refused before a single lamport moves.
+#[test]
+fn refuses_a_substituted_custody_slot() {
+    let mut scenario = Scenario::new();
+    scenario.custody_override = Some(Pubkey::new_unique());
+    scenario.expect_err(IntentSolverError::CustodyAccountMismatch);
+}
+
+// ---------------------------------------------------------------------------
+// CPI-section shape
+// ---------------------------------------------------------------------------
+
+#[test]
+fn refuses_a_batch_with_no_carrier() {
+    let mut scenario = Scenario::new();
+    scenario.drop_carrier = true;
+    scenario.extra_cpi = Some((
+        cpi_block(1, &[], &[]),
+        vec![AccountMeta::new_readonly(
+            solana_sdk_ids::system_program::ID,
+            false,
+        )],
+    ));
+    scenario.expect_err(IntentSolverError::NoCarrierCpi);
+}
+
+#[test]
+fn refuses_a_batch_with_two_carriers() {
+    let mut scenario = Scenario::new();
+    let pda = scenario.pda_placeholder();
+    let open_data = scenario.open_data();
+    let order_id = lifi_order_id(&open_data);
+    let mut metas = vec![AccountMeta::new_readonly(LIFI_INTENTS_ID, false)];
+    metas.extend(lifi_open_cpi_accounts(
+        &scenario.executor,
+        &pda,
+        &scenario.mint,
+        &scenario.token_program,
+        &order_id,
+    ));
+    scenario.extra_cpi = Some((cpi_block(12, &[(1, 0b11), (2, 0b10)], &open_data), metas));
+    scenario.expect_err(IntentSolverError::MultipleCarrierCpis);
+}
+
+#[test]
+fn refuses_trailing_bytes_after_the_cpi_section() {
+    let mut scenario = Scenario::new();
+    scenario.data_tail = vec![0u8];
+    scenario.expect_program_err(ProgramError::InvalidInstructionData);
+}
+
+// ---------------------------------------------------------------------------
+// Prefix
+// ---------------------------------------------------------------------------
+
+#[test]
+fn refuses_an_unknown_flag_bit() {
+    let mut scenario = Scenario::new();
+    scenario.flags = 0x02;
+    scenario.expect_err(IntentSolverError::InvalidBridgeFlags);
+}
+
+#[test]
+fn refuses_an_unknown_hint_bit() {
+    let mut scenario = Scenario::new();
+    scenario.hint_mask = 0x08;
+    scenario.expect_err(IntentSolverError::InvalidHintMask);
+}
+
+/// lifiIntents binds every term itself, so a hint is an attempt to assert a
+/// delivery the bytes already describe.
+#[test]
+fn refuses_a_hint_for_a_term_the_carrier_binds() {
+    let mut scenario = Scenario::new();
+    scenario.hint_mask = 1; // HINT_CHAIN
+    scenario.hints = 8453u64.to_le_bytes().to_vec();
+    scenario.expect_err(IntentSolverError::HintNotAllowed);
+}

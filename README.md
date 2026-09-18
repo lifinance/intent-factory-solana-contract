@@ -2,11 +2,12 @@
 
 Solana program for intent-constrained execution from a PDA vault.
 
-It exposes three instructions:
+It exposes four instructions:
 
 - `execute` (`variant = 0`): run one or more CPIs, enforce transfer outcomes, then close/sweep the source vault.
 - `refund` (`variant = 1`): return vault funds to the `refund` account and close the vault path.
 - `refund_foreign` (`variant = 2`): recover an arbitrary asset owned by the intent PDA — native SOL or **any** SPL mint, including one not tied to the intent's bound mint (e.g. a wrong-mint deposit) — to the `refund` account. Authorized by the `refund` account **or** the `executor`.
+- `execute_bridge` (`variant = 3`): execute a **cross-chain** intent. Decodes the carrier instruction it is about to run, rebuilds the delivery terms from those bytes, re-derives the deposit address from them, and asserts the carrier's own escrow received the funds.
 
 Built with `pinocchio` and tested with
 [`mollusk-svm`](https://crates.io/crates/mollusk-svm).
@@ -20,6 +21,18 @@ For transaction-byte sizing of the instructions, see [`SIZE.md`](./SIZE.md).
 Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentFactory_July26_MERGED/issues) — two Low-severity findings. **L-02** (refunds to memo-required Token-2022 accounts) was fixed and re-audited as closed.
 
 **The audited worktree is exactly this branch.** The L-02 fix landed in #2, so `feat/add-intent-factory-program` compiles to the same bytes that were audited and deployed.
+
+> **Post-audit change — `execute_bridge` (variant 3).** The cross-chain instruction was added after
+> the audit, so a build containing it no longer matches the hash below. It is **purely additive**: the
+> audited instructions and every module they use are byte-for-byte unchanged, which
+> `git diff` proves and two tests enforce in CI —
+> `bridge::cpi_scan::tests::execute_rs_is_unchanged_since_the_audit` pins `execute.rs` by sha256, and
+> `inner_account_meta_is_pinned_to_execute` pins the one function `execute_bridge` duplicates.
+> (Note `cargo fmt` repo-wide *does* rewrite the audited files — this repo has never been
+> rustfmt-clean — so format new files individually; the sha pin will fail if you forget.)
+>
+> Changes outside the new files: `pub mod` lines in `src/lib.rs` and `src/instructions/mod.rs`, one
+> match arm in the dispatcher, error codes 19–33 appended to `src/errors.rs`, and two Cargo entries.
 
 | | |
 |---|---|
@@ -39,6 +52,11 @@ Both files must be 107,408 bytes and hash to `62fc710f…1320f`.
 
 Anchor on the **binary hash**, not commit SHAs: the fix was cherry-picked onto this branch, so commit ids differ from the branch it was audited on while the compiled bytes do not.
 
+This check reproduces the *audited* build, i.e. a worktree without the cross-chain instructions. With
+variant 3 the binary is **136,912 bytes** (sha256 `96a32e594d4c0eba436cd785015c4296db049a7225ff6c440e4de42211ca7a19` for the current
+source), 29504 bytes larger than the deployed program — see [`DEPLOY.md`](./DEPLOY.md)
+for the `solana program extend` step that upgrade requires.
+
 ---
 
 ## Program overview
@@ -50,12 +68,17 @@ Anchor on the **binary hash**, not commit SHAs: the fix was cherry-picked onto t
 | `0`     | `execute`        | `src/instructions/execute.rs`        | Run CPI route, enforce `min` deltas, require source drained, cleanup vault.                                    |
 | `1`     | `refund`         | `src/instructions/refund.rs`         | Re-derive same intent PDA and return the bound asset to the `refund` account.                                  |
 | `2`     | `refund_foreign` | `src/instructions/refund_foreign.rs` | Re-derive the intent PDA from the bound-mint preimage and recover any asset the PDA owns (SOL or any SPL mint) to the `refund` account. |
+| `3`     | `execute_bridge` | `src/instructions/execute_bridge.rs` | Run a cross-chain route: bind the carrier instruction's terms to the deposit address, enforce custody delta, require source drained, cleanup vault. |
 
 The variant byte is the first byte of instruction data; `src/lib.rs` dispatches on it.
 
+Variants `0`–`2` share the v1 (`isv1`) intent commitment; variant `3` uses the v2 (`isv2`)
+cross-chain commitment described below. The domains are separate, so a v1 and a v2 intent can never
+address the same PDA.
+
 ### Shared intent/PDA model
 
-All three instructions bind to the same intent hash (see `src/intent_hash.rs`):
+Variants `0`–`2` bind to the same v1 intent hash (see `src/intent_hash.rs`):
 
 - PDA seeds: `[INTENT_PDA_SEED, intent_hash]`
 - `INTENT_PDA_SEED = b"intent"`
@@ -297,6 +320,126 @@ Whichever of `refund` / `executor` signs and pays the SPL rent must be writable
 
 ---
 
+## `execute_bridge` (`variant = 3`)
+
+Executes a **cross-chain** intent: one whose value leaves Solana through a carrier and is delivered
+on another chain.
+
+`execute` proves delivery with a balance delta on this chain. A cross-chain intent cannot — the
+destination is somewhere else entirely. So `execute_bridge` inverts where the terms come from. The
+caller does **not** supply the salt. The program decodes the carrier instruction it is about to run,
+rebuilds the delivery terms from those bytes, and derives the deposit address from them. If the route
+in front of the program would deliver to a different chain, recipient or token than the depositor was
+promised, the derived address is not the account holding the funds and execution fails `InvalidPda`.
+
+Two independent assertions:
+
+- **Terms (what was promised).** The committed terms are folded into the `salt`, so verification *is*
+  the PDA derivation — there is no separate comparison that could be skipped.
+- **Custody (what happened).** The account the carrier credits is re-derived from the same bytes, and
+  the balance-delta machinery from `execute` asserts the funds landed there, in exactly the amount
+  the carrier instruction declared.
+
+### Commitment (v2)
+
+```text
+terms = dest_chain_id(LE, 8) ‖ recipient(32) ‖ dest_token(32)                    // 72 bytes
+salt  = sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE, 8)])                    // nonce omitted when perpetual
+hash  = sha256("isv2" ‖ funder ‖ mint ‖ amount_in(LE) ‖ salt ‖ executor
+               ‖ 0x01 ‖ CUSTODY_SLOT ‖ min_amount(LE))                           // 181 bytes
+PDA   = find_program_address([INTENT_PDA_SEED, hash], program_id)
+```
+
+The hash keeps v1's field order with `transfer_nb` pinned to `1`; `CUSTODY_SLOT` is the program id, a
+constant standing in for the destination v1 would have named. Terms are **normalized user intent
+only** — destination chain, recipient, token. Carrier-internal pins (oracles, settlers, provers) are
+deliberately excluded: they are enforced by the carrier itself, and hashing them would make the
+deposit address carrier-specific, which would pin a bundle to one carrier at mint time.
+
+Non-Solana addresses are right-aligned in their 32-byte word (an EVM address is 12 zero bytes then 20
+significant ones).
+
+### Instruction data
+
+```text
+flags u8 | amount_in u64 | nonce u64 | min_amount u64 | hint_mask u8
+         | hints (0..=72 bytes, in bit order) | cpi_count u8 | CPI blocks…
+```
+
+- `flags` bit 0 = perpetual (the salt then hashes no nonce, and `nonce` must be `0`). Any other bit is
+  refused.
+- `hint_mask` bits: `1` chain (8 bytes), `2` recipient (32), `4` token (32). Hints are accepted **only**
+  for terms the carrier arm declares it cannot bind (`UNBINDABLE_MASK`); a hint for a bindable term is
+  `HintNotAllowed`, so a caller can never substitute its own value for one present in the bytes.
+- The CPI blocks are framed exactly as `execute`'s.
+
+Fixed prefix after the variant byte: **27 bytes** (41 for `execute`, which carries a 32-byte salt).
+
+### Accounts
+
+```text
+0 executor        signer
+1 pda             writable   the intent vault
+2 funder          readonly   hashed as the depositor identity
+3 from_program    readonly   System / SPL Token / Token-2022
+4 pda_ata         writable   SPL source only
+5 custody         writable   the carrier's escrow — re-derived, not trusted
+6.. CPI slices               each: callee program id, then its accounts
+```
+
+### Flow
+
+Ordered so every refusal happens before value moves: parse prefix → account header → source path →
+custody slot → **scan the whole CPI section without invoking** (framing, self-CPI, denylist, exact
+consumption, exactly one registered carrier) → decode the carrier instruction → bind it (`policy`) →
+resolve terms → recompute salt and hash → verify PDA → verify custody account → pre-snapshot →
+invoke every CPI → sweep (native source) → drain and delta checks, plus `delta == declared amount` →
+close the source ATA.
+
+On a PDA mismatch the program emits the recomputed salt and hash via `sol_log_data` — the only
+diagnostic it logs, because `InvalidPda` alone cannot tell an operator *which* term diverged.
+
+### Carrier registry
+
+A carrier arm implements `src/bridge/mod.rs::Arm`: `decode`, `policy`, `partial_terms`, `amount`,
+`custody_account`, plus `UNBINDABLE_MASK`. The arm is selected by the program id of the single
+registered carrier CPI in the batch — the commitment names no carrier, so a bundle may route through
+any admitted carrier at solve time.
+
+| Carrier | Program | Instruction | Binds | Unbindable |
+| --- | --- | --- | --- | --- |
+| `lifiIntents` | `LiFiRp8RM7nJUZyUYC9FPPpDr7sAy5XPfBN6ABzBgT7` | `open` (`e4dc9b47c7bd3c2d`) | chain, recipient, token | none |
+
+**lifiIntents** (`src/bridge/lifi_intents.rs`). The Borsh `StandardOrder` argument *is* the intent, so
+every term comes from the bytes and no external evidence is needed. Custody is
+`ATA(PDA(["order_context", keccak256(borsh(order))]), mint)`, recomputed here rather than trusted.
+
+Checked: `user == pda`, `input.token == mint`, `origin_chain_id == 1151111081099710`,
+`outputs.len == 1`, empty `callback_data`, `input.amount >= min_amount`,
+`now < fill_deadline <= expires`, and the sponsor / user / source-ATA / mint / token-program account
+slots. Deliberately **not** checked: `input_oracle`, `outputs[0].oracle`, `outputs[0].settler` — the
+carrier's own plumbing, enforced by the settler, and excluded from the commitment for the reason
+above.
+
+Layout verified byte-for-byte against a live mainnet `open` (slot 447542629) and a live sponsored
+PDA-source route; both captures are committed under `tests/fixtures/` (see its README). The
+`execute_bridge` suite runs the carrier's **real** mainnet ELF, so a layout change upstream fails the
+tests rather than a funded bundle. `scripts/dump-settler.sh` re-checks the deployed bytes against the
+committed fixture — the settler is upgradeable.
+
+Measured on the captured route: **113,164 CU** for the whole wrapped execution (the bare `open` costs
+51,609 CU on mainnet), and a 1,109-byte v0 transaction with no lookup table.
+
+### CPI safety
+
+Identical to `execute`'s model — same denylist, same self-CPI refusal, same inner-signer and
+writable-escalation rules, from a copy of `inner_account_meta` pinned to the audited original by
+`bridge::cpi_scan`'s tests. Two additions: exactly one CPI may target a registered carrier (zero or
+two is a refusal), and every structural check runs before the first `invoke_signed` rather than
+between invocations.
+
+---
+
 ## Errors
 
 Custom errors (`ProgramError::Custom(N)`):
@@ -319,9 +462,24 @@ Custom errors (`ProgramError::Custom(N)`):
 | `13` | `WritableEscalationNotAllowed` | `execute`: unauthorized writable escalation                               |
 | `14` | `SolSourcePdaNotDrained`       | `execute`: PDA lamports after CPIs (and sweep) not equal to `0`           |
 | `15` | `InvalidSourceAta`             | SPL source ATA is not canonical/valid for `(pda, mint, token_program)`    |
-| `16` | `InvalidDestinationAta`        | `refund` / `refund_foreign`: destination ATA/mint mismatch for the `refund` account |
+| `16` | `InvalidDestinationAta`        | `refund` / `refund_foreign`: destination ATA/mint mismatch for the hash-bound recovery account |
 | `17` | `DuplicateTransferDestination` | `execute`: the same destination appears twice in the transfer-check list  |
 | `18` | `SignerNotWritable`            | `refund_foreign`: the eligible signer selected as SPL rent payer is not writable |
+| `19` | `InvalidBridgeFlags`           | `execute_bridge`: unknown `flags` bit, or perpetual intent with a non-zero nonce |
+| `20` | `InvalidHintMask`              | `execute_bridge`: unknown `hint_mask` bit                                 |
+| `21` | `HintNotAllowed`               | `execute_bridge`: a hint was supplied for a term the carrier binds itself |
+| `22` | `MissingTermHint`              | `execute_bridge`: the carrier cannot bind a term and no hint supplied it  |
+| `23` | `NoCarrierCpi`                 | `execute_bridge`: no CPI targets a registered carrier                     |
+| `24` | `MultipleCarrierCpis`          | `execute_bridge`: more than one CPI targets a registered carrier          |
+| `25` | `UnknownCarrierInstruction`    | `execute_bridge`: carrier data too short, or an undecoded discriminator   |
+| `26` | `MalformedCarrierData`         | `execute_bridge`: carrier payload does not match the decoded layout       |
+| `27` | `CarrierDataMismatch`          | `execute_bridge`: decoded field contradicts the intent (source/mint/origin) |
+| `28` | `CarrierAccountMismatch`       | `execute_bridge`: a carrier CPI account slot is not the required account  |
+| `29` | `BridgeAmountBelowMin`         | `execute_bridge`: carrier receives less than the committed minimum        |
+| `30` | `BridgeDeadlineExpired`        | `execute_bridge`: the carrier's fill deadline has passed                  |
+| `31` | `BridgeDeadlineOrder`          | `execute_bridge`: fill deadline is after expiry                           |
+| `32` | `CustodyAccountMismatch`       | `execute_bridge`: custody slot is not the account derived from the route  |
+| `33` | `CustodyDeltaMismatch`         | `execute_bridge`: custody received a different amount than declared       |
 
 Non-custom Solana errors used:
 
