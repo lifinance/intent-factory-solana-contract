@@ -2,12 +2,13 @@
 
 Solana program for intent-constrained execution from a PDA vault.
 
-It exposes four instructions:
+It exposes five instructions:
 
 - `execute` (`variant = 0`): run one or more CPIs, enforce transfer outcomes, then close/sweep the source vault.
 - `refund` (`variant = 1`): return vault funds to the `refund` account and close the vault path.
 - `refund_foreign` (`variant = 2`): recover an arbitrary asset owned by the intent PDA — native SOL or **any** SPL mint, including one not tied to the intent's bound mint (e.g. a wrong-mint deposit) — to the `refund` account. Authorized by the `refund` account **or** the `executor`.
 - `execute_bridge` (`variant = 3`): execute a **cross-chain** intent. Decodes the carrier instruction it is about to run, rebuilds the delivery terms from those bytes, re-derives the deposit address from them, and asserts the carrier's own escrow received the funds.
+- `refund_foreign_bridge` (`variant = 4`): recover any asset owned by a **cross-chain** intent PDA to the `funder`. The v2 counterpart of `refund_foreign`, and the only way funds leave a v2 vault other than a successful `execute_bridge`.
 
 Built with `pinocchio` and tested with
 [`mollusk-svm`](https://crates.io/crates/mollusk-svm).
@@ -22,8 +23,9 @@ Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentF
 
 **The audited worktree is exactly this branch.** The L-02 fix landed in #2, so `feat/add-intent-factory-program` compiles to the same bytes that were audited and deployed.
 
-> **Post-audit change — `execute_bridge` (variant 3).** The cross-chain instruction was added after
-> the audit, so a build containing it no longer matches the hash below. It is **purely additive**: the
+> **Post-audit change — `execute_bridge` (variant 3) and `refund_foreign_bridge` (variant 4).** The
+> cross-chain instructions were added after the audit, so a build containing them no longer matches the
+> hash below. It is **purely additive**: the
 > audited instructions and every module they use are byte-for-byte unchanged, which
 > `git diff` proves and two tests enforce in CI —
 > `bridge::cpi_scan::tests::execute_rs_is_unchanged_since_the_audit` pins `execute.rs` by sha256, and
@@ -31,8 +33,9 @@ Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentF
 > (Note `cargo fmt` repo-wide *does* rewrite the audited files — this repo has never been
 > rustfmt-clean — so format new files individually; the sha pin will fail if you forget.)
 >
-> Changes outside the new files: `pub mod` lines in `src/lib.rs` and `src/instructions/mod.rs`, one
-> match arm in the dispatcher, error codes 19–33 appended to `src/errors.rs`, and two Cargo entries.
+> Changes outside the new files: `pub mod` lines in `src/lib.rs` and `src/instructions/mod.rs`, two
+> match arms in the dispatcher, error codes 19–33 appended to `src/errors.rs`, and two Cargo entries.
+> Variant 4 added no error codes at all — every refusal it makes was already named.
 
 | | |
 |---|---|
@@ -53,8 +56,8 @@ Both files must be 107,408 bytes and hash to `62fc710f…1320f`.
 Anchor on the **binary hash**, not commit SHAs: the fix was cherry-picked onto this branch, so commit ids differ from the branch it was audited on while the compiled bytes do not.
 
 This check reproduces the *audited* build, i.e. a worktree without the cross-chain instructions. With
-variant 3 the binary is **136,912 bytes** (sha256 `96a32e594d4c0eba436cd785015c4296db049a7225ff6c440e4de42211ca7a19` for the current
-source), 29504 bytes larger than the deployed program — see [`DEPLOY.md`](./DEPLOY.md)
+variants 3–4 the binary is **141,544 bytes** (sha256 `9180ab0d67490e0e21aab07a33f99b18b921228bea3b3b1a180a74a34cf972d7` for the current
+source), 34,136 bytes larger than the deployed program — see [`DEPLOY.md`](./DEPLOY.md)
 for the `solana program extend` step that upgrade requires.
 
 ---
@@ -69,12 +72,14 @@ for the `solana program extend` step that upgrade requires.
 | `1`     | `refund`         | `src/instructions/refund.rs`         | Re-derive same intent PDA and return the bound asset to the `refund` account.                                  |
 | `2`     | `refund_foreign` | `src/instructions/refund_foreign.rs` | Re-derive the intent PDA from the bound-mint preimage and recover any asset the PDA owns (SOL or any SPL mint) to the `refund` account. |
 | `3`     | `execute_bridge` | `src/instructions/execute_bridge.rs` | Run a cross-chain route: bind the carrier instruction's terms to the deposit address, enforce custody delta, require source drained, cleanup vault. |
+| `4`     | `refund_foreign_bridge` | `src/instructions/refund_foreign_bridge.rs` | Re-derive a v2 intent PDA from the terms supplied in data and recover any asset the PDA owns (SOL or any SPL mint) to the `funder`. |
 
 The variant byte is the first byte of instruction data; `src/lib.rs` dispatches on it.
 
-Variants `0`–`2` share the v1 (`isv1`) intent commitment; variant `3` uses the v2 (`isv2`)
+Variants `0`–`2` share the v1 (`isv1`) intent commitment; variants `3`–`4` use the v2 (`isv2`)
 cross-chain commitment described below. The domains are separate, so a v1 and a v2 intent can never
-address the same PDA.
+address the same PDA — which is also why a v2 intent is recoverable **only** by variant `4`, and why
+that instruction is a prerequisite for putting funds through variant `3` rather than a follow-up.
 
 ### Shared intent/PDA model
 
@@ -440,6 +445,100 @@ between invocations.
 
 ---
 
+## `refund_foreign_bridge` (`variant = 4`)
+
+Recovers assets from a **cross-chain** (v2) intent PDA to the `funder`.
+
+This is the only way funds ever leave a v2 vault other than a successful
+`execute_bridge`. The two commitments are domain-separated, so variants `1` and `2` cannot derive a v2
+address at all: without this instruction, a cross-chain deposit that is never executed is stranded
+permanently. Two cases it exists for:
+
+- the bundle was funded but never solved — quote expired, no route, carrier de-registered;
+- the carrier refunded the order back to the PDA **after** `execute_bridge` already ran and closed the
+  source ATA. A carrier whose refund keeper recreates the user's token account (lifiIntents prepends an
+  idempotent ATA create) puts the tokens somewhere only a foreign-asset recovery can reach.
+
+Like v1's foreign variant it takes the bound mint from instruction data rather than reading it off the
+source ATA, so it recovers the bound asset *and* anything else the PDA holds. There is deliberately no
+plain v2 `refund`: this is a strict superset of one.
+
+### Why the terms are on the wire here
+
+`execute_bridge` refuses to take the delivery terms from its caller, because that caller is proposing a
+route and could assert a delivery it is not performing. A refund performs **no delivery**, so there is
+nothing to misstate. Every field in the payload is a pure commitment input — it selects no account, no
+amount and no destination, it only addresses the vault. Wrong values derive a different PDA and fail
+`InvalidPda` with the funds untouched, which is the same argument v1 already makes for `bound_mint`
+travelling in data: the caller supplies a preimage field and is checked **by derivation, not by
+comparison**.
+
+That argument holds only while those fields feed nothing but the commitment. `amount_in` and
+`min_amount` in particular are never enforced here — there is no delivery to measure them against. The
+`funds_are_untouched_when_the_terms_are_wrong` test pins it.
+
+### Authorization
+
+Signed by the `funder` **or** the `executor` (either suffices), exactly as `refund_foreign`. Funds can
+only ever land at the hash-bound `funder` (SOL sweep) or its canonical ATA (SPL), so the signer chooses
+*who may trigger* recovery, not where funds go — a signing executor cannot redirect them.
+
+### `refund_foreign_bridge` instruction data layout
+
+Fixed at 129 bytes after the variant byte; parsed exact-length.
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | `flags` (bit 0 = perpetual) |
+| 1 | 8 | `amount_in` u64 LE — commitment input only |
+| 9 | 8 | `nonce` u64 LE (must be `0` when perpetual) |
+| 17 | 8 | `min_amount` u64 LE — commitment input only |
+| 25 | 32 | `bound_mint` |
+| 57 | 8 | `terms.dest_chain_id` u64 LE |
+| 65 | 32 | `terms.recipient` |
+| 97 | 32 | `terms.dest_token` |
+
+Bytes `0..25` are byte-identical to `execute_bridge`'s head, and both parsers read it through one
+`read_v2_head`, so the two can never disagree about what a flag byte means.
+
+### `refund_foreign_bridge` accounts
+
+| # | Account | Notes |
+| --- | --- | --- |
+| 1 | `executor` | address bound into the hash; signer if it is the trigger |
+| 2 | `pda` | writable, the intent vault |
+| 3 | `funder` | **writable**; recovery destination; signer if it is the trigger |
+| 4 | `from_program` | System / SPL Token / SPL Token-2022 |
+
+SPL path only, indices 5–10: `pda_ata`, `funder_ata`, `mint`, `system_program`,
+`associated_token_program`, `memo_program`.
+
+Whichever of `funder` / `executor` signs and pays the SPL rent must be writable (`SignerNotWritable`
+otherwise); the payer is preferred in that order.
+
+> **`funder` is writable here and readonly in variant `3`.** In `execute_bridge` it is a passive
+> identity hashed as the depositor; here it is also the recovery destination and an eligible signer.
+> Account privileges are per-instruction, so a client must not reuse one meta list across the two.
+
+### High-level flow
+
+Numbered to match `refund_foreign`, whose blocks 2, 3 and 5 this reuses verbatim:
+
+1. Parse the fixed 129-byte payload.
+2. Account header; require `funder` or `executor` to sign.
+3. Resolve the source path and read the **recovered** mint off the source ATA (independent of
+   `bound_mint`).
+4. Rebuild the v2 commitment — terms → salt → hash → PDA — and require it to equal the `pda` account.
+   On a mismatch the recomputed salt and hash are logged via `sol_log_data`, as in variant `3`.
+5. Recover to the `funder` and close the vault path: SOL sweep, or ATA create → (Token-2022 memo) →
+   `TransferChecked` → close.
+
+Note that the SPL path does issue CPIs — the memo one is the L-02 audit fix — but unlike variant `3`
+there is no *caller-supplied* CPI section, no carrier and no decoder. A v2 intent therefore stays
+refundable even after a carrier is de-registered from the program.
+
+---
+
 ## Errors
 
 Custom errors (`ProgramError::Custom(N)`):
@@ -462,10 +561,10 @@ Custom errors (`ProgramError::Custom(N)`):
 | `13` | `WritableEscalationNotAllowed` | `execute`: unauthorized writable escalation                               |
 | `14` | `SolSourcePdaNotDrained`       | `execute`: PDA lamports after CPIs (and sweep) not equal to `0`           |
 | `15` | `InvalidSourceAta`             | SPL source ATA is not canonical/valid for `(pda, mint, token_program)`    |
-| `16` | `InvalidDestinationAta`        | `refund` / `refund_foreign`: destination ATA/mint mismatch for the hash-bound recovery account |
+| `16` | `InvalidDestinationAta`        | `refund` / `refund_foreign` / `refund_foreign_bridge`: destination ATA/mint mismatch for the hash-bound recovery account |
 | `17` | `DuplicateTransferDestination` | `execute`: the same destination appears twice in the transfer-check list  |
-| `18` | `SignerNotWritable`            | `refund_foreign`: the eligible signer selected as SPL rent payer is not writable |
-| `19` | `InvalidBridgeFlags`           | `execute_bridge`: unknown `flags` bit, or perpetual intent with a non-zero nonce |
+| `18` | `SignerNotWritable`            | `refund_foreign` / `refund_foreign_bridge`: the eligible signer selected as SPL rent payer is not writable |
+| `19` | `InvalidBridgeFlags`           | `execute_bridge` / `refund_foreign_bridge`: unknown `flags` bit, or perpetual intent with a non-zero nonce |
 | `20` | `InvalidHintMask`              | `execute_bridge`: unknown `hint_mask` bit                                 |
 | `21` | `HintNotAllowed`               | `execute_bridge`: a hint was supplied for a term the carrier binds itself |
 | `22` | `MissingTermHint`              | `execute_bridge`: the carrier cannot bind a term and no hint supplied it  |
@@ -573,6 +672,16 @@ Two consequences, by design:
 The executor remains a trusted liveness party for `execute`. Intent creators
 should fund intents whose executor they trust, and prefer a `refund` account
 they control.
+
+---
+
+### The v2 analogue
+
+A cross-chain (v2) intent has no executor-only refund at all: `refund_foreign_bridge` is its single
+recovery path, and it accepts either eligible signer. v2 is therefore strictly *more* available than v1
+— the lost-executor-key case that strands a v1 bound asset does not arise — with the same cancel-race
+caveat, since the funder can trigger recovery on a live intent and race its own `execute_bridge`. Funds
+go to the funder either way, so that is a liveness race, not a fund-loss vector.
 
 ---
 

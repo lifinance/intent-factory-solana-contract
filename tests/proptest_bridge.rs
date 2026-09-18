@@ -9,10 +9,11 @@
 //! therefore gets the drift-proof pin variant 0 never could have: if the two ever
 //! disagree about which byte strings are a valid CPI section, this fails.
 
+use intent_factory::bridge::commitment::Terms;
 use intent_factory::bridge::commitment::{Hints, HINT_ALL, HINT_CHAIN, HINT_RECIPIENT, HINT_TOKEN};
 use intent_factory::bridge::cpi_scan::{read_overrides, scan_framing};
 use intent_factory::bridge::lifi_intents::LifiIntents;
-use intent_factory::bridge::prefix::parse_prefix;
+use intent_factory::bridge::prefix::{parse_prefix, parse_refund_prefix, RefundBridgePrefix};
 use intent_factory::bridge::Arm;
 use intent_factory::constants::{MAX_ACC_PER_CPI, MAX_CPI_NB, MAX_OVERRIDE_PER_CPI};
 use intent_factory::parser_mirror::{parse_cpi_section, serialize_cpi_section, CpiSpec};
@@ -152,6 +153,82 @@ proptest! {
         prop_assert_eq!(prefix.hints.dest_chain_id, expected.dest_chain_id);
         prop_assert_eq!(prefix.hints.recipient, expected.recipient);
         prop_assert_eq!(prefix.hints.dest_token, expected.dest_token);
+    }
+
+    /// `Terms::decode` is `encode`'s exact inverse. The two sit on opposite sides
+    /// of the wire — the SDK encodes, the program decodes — so a divergence would
+    /// mean a refund payload that addresses the wrong vault.
+    #[test]
+    fn terms_roundtrip_through_encode_and_decode(
+        dest_chain_id in any::<u64>(),
+        recipient in prop::array::uniform32(any::<u8>()),
+        dest_token in prop::array::uniform32(any::<u8>()),
+    ) {
+        let terms = Terms { dest_chain_id, recipient, dest_token };
+        let encoded = terms.encode();
+        let mut cursor = 0usize;
+        prop_assert_eq!(Terms::decode(&encoded, &mut cursor).unwrap(), terms);
+        prop_assert_eq!(cursor, Terms::LEN);
+    }
+
+    #[test]
+    fn terms_decode_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..128)) {
+        let mut cursor = 0usize;
+        let _ = Terms::decode(&bytes, &mut cursor);
+    }
+
+    #[test]
+    fn refund_prefix_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..256)) {
+        let _ = parse_refund_prefix(&bytes);
+    }
+
+    /// Every refund payload the program can emit reads back identically, and the
+    /// layout is fixed at exactly `LEN` bytes.
+    #[test]
+    fn refund_prefix_roundtrips(
+        perpetual in any::<bool>(),
+        amount_in in any::<u64>(),
+        nonce in any::<u64>(),
+        min_amount in any::<u64>(),
+        bound_mint in prop::array::uniform32(any::<u8>()),
+        dest_chain_id in any::<u64>(),
+        recipient in prop::array::uniform32(any::<u8>()),
+        dest_token in prop::array::uniform32(any::<u8>()),
+    ) {
+        let flags = u8::from(perpetual);
+        let nonce = if perpetual { 0 } else { nonce };
+        let terms = Terms { dest_chain_id, recipient, dest_token };
+
+        let mut bytes = vec![flags];
+        bytes.extend_from_slice(&amount_in.to_le_bytes());
+        bytes.extend_from_slice(&nonce.to_le_bytes());
+        bytes.extend_from_slice(&min_amount.to_le_bytes());
+        bytes.extend_from_slice(&bound_mint);
+        bytes.extend_from_slice(&terms.encode());
+        prop_assert_eq!(bytes.len(), RefundBridgePrefix::LEN);
+
+        let prefix = parse_refund_prefix(&bytes).unwrap();
+        prop_assert_eq!(prefix.amount_in, amount_in);
+        prop_assert_eq!(prefix.min_amount, min_amount);
+        prop_assert_eq!(prefix.bound_mint.as_array(), &bound_mint);
+        prop_assert_eq!(prefix.terms, terms);
+        prop_assert_eq!(prefix.is_perpetual(), perpetual);
+        prop_assert_eq!(prefix.nonce_for_salt(), if perpetual { None } else { Some(nonce) });
+    }
+
+    /// A fixed-size payload with anything appended is a caller and a program that
+    /// disagree — always refused.
+    #[test]
+    fn refund_prefix_refuses_trailing_bytes(tail in prop::collection::vec(any::<u8>(), 1..8)) {
+        let mut bytes = vec![0u8];
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        bytes.extend_from_slice(&3u64.to_le_bytes());
+        bytes.extend_from_slice(&[0x22u8; 32]);
+        bytes.extend_from_slice(&Terms { dest_chain_id: 8453, recipient: [0x66; 32], dest_token: [0x77; 32] }.encode());
+        prop_assert!(parse_refund_prefix(&bytes).is_ok());
+        bytes.extend_from_slice(&tail);
+        prop_assert!(parse_refund_prefix(&bytes).is_err());
     }
 
     /// The carrier decoder never panics on arbitrary input — it is fed bytes the

@@ -5,6 +5,7 @@ This document describes transaction-byte sizing for **this program only**:
 - `execute` (`variant = 0`)
 - `refund` (`variant = 1`)
 - `execute_bridge` (`variant = 3`)
+- `refund_foreign_bridge` (`variant = 4`)
 
 Primary focus is `execute` because CPI routing makes it the tight path.
 
@@ -173,6 +174,32 @@ Typical baseline (`T=1`):
   - SOL header `4` + `pda_ata`, `refund_ata`, `mint`, `system_program`, `associated_token_program`, `memo_program`
 
 `refund` does not carry CPI route bytes, so sizing is much more stable.
+
+---
+
+## `refund_foreign_bridge` instruction bytes
+
+The only instruction here with a **constant** size — no transfer section, no hints, no CPI section:
+
+```text
+refund_foreign_bridge_ix_data_len = 130
+```
+
+`variant(1) + flags(1) + amount_in(8) + nonce(8) + min_amount(8) + bound_mint(32) + terms(72)`, where
+`terms` is `dest_chain_id(8) + recipient(32) + dest_token(32)`.
+
+Against v1's `refund_foreign` at `74 + 40T`: 114 bytes at `T = 1`, 154 at `T = 2`. So v2 costs 16 bytes
+more than a single-destination v1 refund and less than a two-destination one, and never varies.
+
+Account metas are identical to `refund` / `refund_foreign`:
+
+```text
+N_accounts = 4                     (SOL path: executor, pda, funder, system_program)
+N_accounts = 10                    (SPL path: + pda_ata, funder_ata, mint,
+                                     system_program, ata_program, memo_program)
+```
+
+Both paths are far inside the packet limit — a refund carries no route, so the envelope dominates.
 
 ---
 

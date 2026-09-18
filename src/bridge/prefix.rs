@@ -1,24 +1,73 @@
-//! The `execute_bridge` instruction-data prefix.
+//! The instruction-data prefixes of the two v2 instructions.
 //!
 //! ```text
-//! flags u8 | amount_in u64 | nonce u64 | min_amount u64 | hint_mask u8
-//!          | hints (0..=72 bytes, in bit order) | cpi_count u8 | CPI blocks…
+//! execute_bridge (3):
+//!   flags u8 | amount_in u64 | nonce u64 | min_amount u64 | hint_mask u8
+//!            | hints (0..=72 bytes, in bit order) | cpi_count u8 | CPI blocks…
+//!
+//! refund_foreign_bridge (4):
+//!   flags u8 | amount_in u64 | nonce u64 | min_amount u64 | bound_mint [32]
+//!            | terms [72]                                          (129 bytes, fixed)
 //! ```
 //!
-//! The CPI blocks that follow are framed exactly as `execute`'s, so a reader of
-//! one can read the other. Unlike `execute`, the salt is not on the wire — it is
-//! recomputed from the carrier's own bytes (see `commitment`), which is why the
-//! fixed prefix is 27 bytes after the variant byte where `execute`'s is 41.
+//! Both open with the same 25-byte head, read by one [`read_v2_head`] so the two
+//! cannot fork on what a flag byte means.
+//!
+//! `execute_bridge`'s CPI blocks are framed exactly as `execute`'s, so a reader of
+//! one can read the other. Neither v2 encoding carries the salt: variant 3
+//! recomputes it from the carrier's own bytes, and variant 4 from the terms on
+//! the wire (see `commitment`). That is why variant 3's prefix is 27 bytes after
+//! the variant byte where `execute`'s is 41.
 
-use pinocchio::error::ProgramError;
+use pinocchio::{error::ProgramError, Address};
 
 use crate::bridge::commitment::{
-    Hints, FLAG_PERPETUAL, HINT_ALL, HINT_CHAIN, HINT_RECIPIENT, HINT_TOKEN,
+    Hints, Terms, FLAG_PERPETUAL, HINT_ALL, HINT_CHAIN, HINT_RECIPIENT, HINT_TOKEN,
 };
 use crate::bridge::reader::{read_bytes32, read_u8};
 use crate::constants::MAX_CPI_NB;
 use crate::errors::IntentSolverError;
-use crate::helpers::read_u64_le;
+use crate::helpers::{read_address, read_u64_le};
+
+/// The fields both v2 instruction encodings open with, in the same order and at
+/// the same offsets: `flags u8 | amount_in u64 | nonce u64 | min_amount u64`.
+pub struct V2Head {
+    pub flags: u8,
+    pub amount_in: u64,
+    pub nonce: u64,
+    pub min_amount: u64,
+}
+
+/// Reads the 25-byte head shared by `execute_bridge` and `refund_foreign_bridge`.
+///
+/// Shared rather than copied so the two v2 parsers cannot disagree about what a
+/// flag byte means. `flags` and `nonce` reach the deposit address through the
+/// salt, so a bit one variant tolerated and the other refused would be two wire
+/// encodings for one address — which is exactly the ambiguity the refusals below
+/// exist to prevent.
+pub fn read_v2_head(rest: &[u8], cursor: &mut usize) -> Result<V2Head, ProgramError> {
+    let flags = read_u8(rest, cursor)?;
+    if flags & !FLAG_PERPETUAL != 0 {
+        return Err(IntentSolverError::InvalidBridgeFlags.into());
+    }
+
+    let amount_in = read_u64_le(rest, cursor)?;
+    let nonce = read_u64_le(rest, cursor)?;
+    let min_amount = read_u64_le(rest, cursor)?;
+
+    // A perpetual intent does not hash its nonce, so a non-zero one would be an
+    // unverifiable field on the wire — two encodings for one address. Pin it.
+    if flags & FLAG_PERPETUAL != 0 && nonce != 0 {
+        return Err(IntentSolverError::InvalidBridgeFlags.into());
+    }
+
+    Ok(V2Head {
+        flags,
+        amount_in,
+        nonce,
+        min_amount,
+    })
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct BridgePrefix {
@@ -53,24 +102,17 @@ impl BridgePrefix {
 /// ignored: both are hashed (directly or through the terms) into the deposit
 /// address, so tolerating a bit this program does not understand would let two
 /// different wire encodings claim the same intent.
-
+///
+/// The head is shared with `refund_foreign_bridge` — see [`read_v2_head`].
 pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> {
     let mut cursor = 0usize;
 
-    let flags = read_u8(rest, &mut cursor)?;
-    if flags & !FLAG_PERPETUAL != 0 {
-        return Err(IntentSolverError::InvalidBridgeFlags.into());
-    }
-
-    let amount_in = read_u64_le(rest, &mut cursor)?;
-    let nonce = read_u64_le(rest, &mut cursor)?;
-    let min_amount = read_u64_le(rest, &mut cursor)?;
-
-    // A perpetual intent does not hash its nonce, so a non-zero one would be an
-    // unverifiable field on the wire — two encodings for one address. Pin it.
-    if flags & FLAG_PERPETUAL != 0 && nonce != 0 {
-        return Err(IntentSolverError::InvalidBridgeFlags.into());
-    }
+    let V2Head {
+        flags,
+        amount_in,
+        nonce,
+        min_amount,
+    } = read_v2_head(rest, &mut cursor)?;
 
     let mask = read_u8(rest, &mut cursor)?;
     if mask & !HINT_ALL != 0 {
@@ -108,6 +150,81 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
         },
         cursor,
     ))
+}
+
+/// `refund_foreign_bridge`'s instruction data: a fixed 129 bytes after the
+/// variant byte, with no hints and no CPI section.
+///
+/// Where `execute_bridge` recovers the terms from the carrier instruction it is
+/// about to run, this carries them on the wire. That is safe for a structurally
+/// different reason than variant 3's inversion: a refund performs no delivery, so
+/// there is nothing for the caller to misstate. Every field here is a pure
+/// commitment input — it selects no account, no amount and no destination, it
+/// only addresses the vault. Wrong values derive a different PDA and fail
+/// `InvalidPda` with the funds untouched.
+///
+/// That argument holds only while these fields feed nothing but the commitment.
+/// Do not reach for `terms`, `amount_in` or `min_amount` anywhere else in the
+/// refund path.
+#[derive(Clone, Copy, Debug)]
+pub struct RefundBridgePrefix {
+    pub flags: u8,
+    pub amount_in: u64,
+    pub nonce: u64,
+    pub min_amount: u64,
+    /// The intent's bound mint (the System program id for a SOL intent).
+    /// Identifies the PDA; independent of the asset being recovered — v1's rule,
+    /// unchanged.
+    pub bound_mint: Address,
+    pub terms: Terms,
+}
+
+impl RefundBridgePrefix {
+    pub const LEN: usize = 1 + 8 + 8 + 8 + 32 + Terms::LEN;
+
+    pub fn is_perpetual(&self) -> bool {
+        self.flags & FLAG_PERPETUAL != 0
+    }
+
+    /// The nonce as the salt preimage takes it: `None` for a perpetual intent.
+    pub fn nonce_for_salt(&self) -> Option<u64> {
+        if self.is_perpetual() {
+            None
+        } else {
+            Some(self.nonce)
+        }
+    }
+}
+
+/// Parses `refund_foreign_bridge`'s fixed payload.
+pub fn parse_refund_prefix(rest: &[u8]) -> Result<RefundBridgePrefix, ProgramError> {
+    let mut cursor = 0usize;
+
+    let V2Head {
+        flags,
+        amount_in,
+        nonce,
+        min_amount,
+    } = read_v2_head(rest, &mut cursor)?;
+
+    let bound_mint = read_address(rest, &mut cursor)?;
+    let terms = Terms::decode(rest, &mut cursor)?;
+
+    // Exact length, as `refund_foreign` requires of its own fixed layout: a
+    // trailing byte means the caller and this program disagree about the payload.
+    if cursor != rest.len() {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    debug_assert_eq!(cursor, RefundBridgePrefix::LEN);
+
+    Ok(RefundBridgePrefix {
+        flags,
+        amount_in,
+        nonce,
+        min_amount,
+        bound_mint,
+        terms,
+    })
 }
 
 #[cfg(test)]
@@ -236,6 +353,103 @@ mod tests {
         for count in [1u8, MAX_CPI_NB] {
             let bytes = encode(0, 1, 0, 0, &Hints::default(), count);
             assert_eq!(parse_prefix(&bytes).unwrap().0.cpi_count, count);
+        }
+    }
+
+    fn refund_encode(
+        flags: u8,
+        amount_in: u64,
+        nonce: u64,
+        min: u64,
+        bound_mint: &[u8; 32],
+        terms: &Terms,
+    ) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.push(flags);
+        v.extend_from_slice(&amount_in.to_le_bytes());
+        v.extend_from_slice(&nonce.to_le_bytes());
+        v.extend_from_slice(&min.to_le_bytes());
+        v.extend_from_slice(bound_mint);
+        v.extend_from_slice(&terms.encode());
+        v
+    }
+
+    fn sample_terms() -> Terms {
+        Terms {
+            dest_chain_id: 8453,
+            recipient: [0x66; 32],
+            dest_token: [0x77; 32],
+        }
+    }
+
+    #[test]
+    fn parses_the_129_byte_refund_prefix() {
+        let bytes = refund_encode(0, 20_000_000, 42, 19_950_000, &[0x22; 32], &sample_terms());
+        assert_eq!(bytes.len(), RefundBridgePrefix::LEN);
+        assert_eq!(RefundBridgePrefix::LEN, 129);
+
+        let prefix = parse_refund_prefix(&bytes).unwrap();
+        assert_eq!(prefix.amount_in, 20_000_000);
+        assert_eq!(prefix.nonce, 42);
+        assert_eq!(prefix.min_amount, 19_950_000);
+        assert_eq!(prefix.bound_mint.as_array(), &[0x22; 32]);
+        assert_eq!(prefix.terms, sample_terms());
+        assert_eq!(prefix.nonce_for_salt(), Some(42));
+    }
+
+    #[test]
+    fn refund_prefix_perpetual_omits_the_nonce() {
+        let bytes = refund_encode(FLAG_PERPETUAL, 1, 0, 0, &[0x22; 32], &sample_terms());
+        let prefix = parse_refund_prefix(&bytes).unwrap();
+        assert!(prefix.is_perpetual());
+        assert_eq!(prefix.nonce_for_salt(), None);
+    }
+
+    #[test]
+    fn refund_prefix_refuses_bad_flags_and_trailing_bytes() {
+        let flagged = refund_encode(0x02, 1, 0, 0, &[0x22; 32], &sample_terms());
+        assert_eq!(
+            parse_refund_prefix(&flagged).unwrap_err(),
+            IntentSolverError::InvalidBridgeFlags.into()
+        );
+
+        let perpetual_nonce = refund_encode(FLAG_PERPETUAL, 1, 7, 0, &[0x22; 32], &sample_terms());
+        assert_eq!(
+            parse_refund_prefix(&perpetual_nonce).unwrap_err(),
+            IntentSolverError::InvalidBridgeFlags.into()
+        );
+
+        let mut trailing = refund_encode(0, 1, 2, 3, &[0x22; 32], &sample_terms());
+        trailing.push(0);
+        assert_eq!(
+            parse_refund_prefix(&trailing).unwrap_err(),
+            ProgramError::InvalidInstructionData
+        );
+    }
+
+    #[test]
+    fn refund_prefix_refuses_every_truncation() {
+        let full = refund_encode(0, 1, 2, 3, &[0x22; 32], &sample_terms());
+        for width in 0..full.len() {
+            assert!(parse_refund_prefix(&full[..width]).is_err());
+        }
+        assert!(parse_refund_prefix(&full).is_ok());
+    }
+
+    /// The two v2 parsers must agree, byte for byte, on what a flag/nonce pair
+    /// means. They share `read_v2_head`; this pins that they still do.
+    #[test]
+    fn both_v2_parsers_agree_on_the_head() {
+        for flags in 0u8..=u8::MAX {
+            for nonce in [0u64, 1] {
+                let execute = encode(flags, 1, nonce, 3, &Hints::default(), 1);
+                let refund = refund_encode(flags, 1, nonce, 3, &[0x22; 32], &sample_terms());
+                assert_eq!(
+                    parse_prefix(&execute).is_ok(),
+                    parse_refund_prefix(&refund).is_ok(),
+                    "parsers disagree for flags={flags:#04x} nonce={nonce}"
+                );
+            }
         }
     }
 

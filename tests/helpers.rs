@@ -244,7 +244,7 @@ pub fn build_execute_instruction(
 // execute_bridge (variant 3) — cross-chain intents
 // ============================================================================
 
-use intent_factory::bridge::commitment::{hash_intent_v2, salt_v2, Terms};
+use intent_factory::bridge::commitment::{commit_v2, Terms};
 use intent_factory::bridge::lifi_intents::{
     OPEN_DISCRIMINATOR, ORDER_CONTEXT_SEED, PROGRAM_ID as LIFI_INTENTS_PROGRAM_ID,
     SOLANA_ORIGIN_CHAIN_ID,
@@ -508,17 +508,21 @@ pub fn derive_intent_pda_v2(
     min_amount: u64,
 ) -> Pubkey {
     let to_addr = |pk: &Pubkey| Address::new_from_array(pk.to_bytes());
-    let salt = salt_v2(&to_addr(funder), terms, nonce);
-    let intent_hash = hash_intent_v2(
+    // Through `commit_v2` rather than composing the primitives here: the custody
+    // slot is the program's own id, and a harness that spelled that convention
+    // itself could drift from the on-chain one without any test noticing.
+    let intent = commit_v2(
+        &to_addr(program_id),
         &to_addr(funder),
         &to_addr(mint),
         amount_in,
-        &salt,
+        terms,
+        nonce,
         &to_addr(executor),
-        &to_addr(program_id),
         min_amount,
-    );
-    Pubkey::find_program_address(&[INTENT_PDA_SEED, intent_hash.as_ref()], program_id).0
+    )
+    .expect("v2 commitment");
+    Pubkey::new_from_array(*intent.address.as_array())
 }
 
 /// Serializes `execute_bridge` instruction data.
@@ -570,5 +574,96 @@ pub fn build_execute_bridge_instruction(
         AccountMeta::new(custody, false),
     ];
     metas.extend(cpi_accounts);
+    Instruction::new_with_bytes(program_id, &data, metas)
+}
+
+// ============================================================================
+// refund_foreign_bridge (variant 4) — v2 asset recovery
+// ============================================================================
+
+/// A deterministic v2 terms triple for refund tests. EVM-shaped destination, so
+/// the right-alignment convention is exercised rather than assumed.
+pub fn refund_bridge_terms() -> Terms {
+    Terms {
+        dest_chain_id: 8453,
+        recipient: evm_word(CAPTURED_RECIPIENT),
+        dest_token: evm_word(CAPTURED_DEST_TOKEN),
+    }
+}
+
+/// `refund_foreign_bridge` (variant 4) instruction data: a fixed 130 bytes.
+#[allow(clippy::too_many_arguments)]
+pub fn refund_foreign_bridge_payload(
+    flags: u8,
+    amount_in: u64,
+    nonce: u64,
+    min_amount: u64,
+    bound_mint: &Pubkey,
+    terms: &Terms,
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.push(4); // variant refund_foreign_bridge
+    data.push(flags);
+    data.extend_from_slice(&amount_in.to_le_bytes());
+    data.extend_from_slice(&nonce.to_le_bytes());
+    data.extend_from_slice(&min_amount.to_le_bytes());
+    data.extend_from_slice(&bound_mint.to_bytes());
+    data.extend_from_slice(&terms.encode());
+    data
+}
+
+/// SOL-path metas: the v1 `refund_foreign` header with `funder` writable.
+pub fn build_refund_foreign_bridge_sol_instruction(
+    program_id: Pubkey,
+    executor: Pubkey,
+    pda: Pubkey,
+    funder: Pubkey,
+    executor_signs: bool,
+    funder_signs: bool,
+    data: Vec<u8>,
+) -> Instruction {
+    let metas = vec![
+        AccountMeta::new_readonly(executor, executor_signs),
+        AccountMeta::new(pda, false),
+        AccountMeta::new(funder, funder_signs),
+        AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+    ];
+    Instruction::new_with_bytes(program_id, &data, metas)
+}
+
+/// SPL-path metas, in the `refund_foreign` tail order: the header plus
+/// `pda_ata`, `funder_ata`, `mint`, `system_program`, `ata_program`, `memo_program`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_refund_foreign_bridge_spl_instruction(
+    program_id: Pubkey,
+    executor: Pubkey,
+    pda: Pubkey,
+    funder: Pubkey,
+    token_program: Pubkey,
+    pda_ata: Pubkey,
+    funder_ata: Pubkey,
+    mint: Pubkey,
+    executor_signs: bool,
+    funder_signs: bool,
+    executor_writable: bool,
+    data: Vec<u8>,
+) -> Instruction {
+    let executor_meta = if executor_writable {
+        AccountMeta::new(executor, executor_signs)
+    } else {
+        AccountMeta::new_readonly(executor, executor_signs)
+    };
+    let metas = vec![
+        executor_meta,
+        AccountMeta::new(pda, false),
+        AccountMeta::new(funder, funder_signs),
+        AccountMeta::new_readonly(token_program, false),
+        AccountMeta::new(pda_ata, false),
+        AccountMeta::new(funder_ata, false),
+        AccountMeta::new_readonly(mint, false),
+        AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+        AccountMeta::new_readonly(pinocchio_associated_token_account::ID.into(), false),
+        AccountMeta::new_readonly(MEMO_PROGRAM_ID, false),
+    ];
     Instruction::new_with_bytes(program_id, &data, metas)
 }

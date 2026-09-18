@@ -119,8 +119,8 @@ Extending by more than the immediate need is reasonable if further growth is
 expected — it costs rent, not correctness — but the exact-fit property is then
 gone.
 
-**Current size with `execute_bridge` (variant 3):**
-136,912 bytes, i.e. `EXTRA = 29504`. Re-measure rather than reusing that number:
+**Current size with `execute_bridge` and `refund_foreign_bridge` (variants 3–4):**
+141,544 bytes, i.e. `EXTRA = 34136`. Re-measure rather than reusing that number:
 it moves with every build.
 
 ## Deploy

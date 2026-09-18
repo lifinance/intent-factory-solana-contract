@@ -20,14 +20,21 @@
 //! is verified by address derivation, with no separate comparison to get wrong.
 //!
 //! The field order of the intent hash is v1's, with `transfer_nb` pinned to 1 and
-//! the single destination slot holding `CUSTODY_SLOT` (a constant, see
-//! `execute_bridge`) — so the two encodings read side by side, and the `isv2`
-//! domain separator makes a v1 and a v2 preimage impossible to confuse.
+//! the single destination slot holding the sentinel from [`custody_slot`] — so
+//! the two encodings read side by side, and the `isv2` domain separator makes a
+//! v1 and a v2 preimage impossible to confuse.
+//!
+//! Both v2 instructions commit through [`commit_v2`] rather than calling
+//! [`salt_v2`] and [`hash_intent_v2`] themselves, so the custody-slot convention
+//! is stated once and cannot be mis-spelled at a call site.
 
 use pinocchio::{error::ProgramError, Address};
 use sha2::{Digest, Sha256};
 
+use crate::bridge::reader::read_bytes32;
 use crate::errors::IntentSolverError;
+use crate::helpers::read_u64_le;
+use crate::intent_hash::INTENT_PDA_SEED;
 
 /// Domain separator for the v2 intent hash. Distinct from `isv1`, so a v1 and a
 /// v2 intent can never collide even with otherwise identical fields.
@@ -77,6 +84,28 @@ impl Terms {
         out
     }
 
+    /// The inverse of `encode`, on the shared cursor readers.
+    ///
+    /// `execute_bridge` never calls this — it rebuilds the terms from the
+    /// carrier's own bytes, because a caller proposing a route must not be
+    /// allowed to state the delivery. `refund_foreign_bridge` does, because a
+    /// refund performs no delivery: wrong terms simply derive a different
+    /// address and fail `InvalidPda` with the funds untouched. That is the same
+    /// argument v1 already makes for `bound_mint` travelling in data.
+    ///
+    /// `read_bytes32` rather than `read_address`: `recipient` and `dest_token`
+    /// are frequently EVM words right-aligned in 32 bytes, not Solana addresses.
+    pub fn decode(rest: &[u8], cursor: &mut usize) -> Result<Self, ProgramError> {
+        // Field order IS the wire order — this must read as `encode` reversed.
+        let dest_chain_id = read_u64_le(rest, cursor)?;
+        let recipient = read_bytes32(rest, cursor)?;
+        let dest_token = read_bytes32(rest, cursor)?;
+        Ok(Terms {
+            dest_chain_id,
+            recipient,
+            dest_token,
+        })
+    }
 }
 
 /// What a carrier arm could bind from its own instruction bytes. `None` marks a
@@ -189,6 +218,69 @@ pub fn hash_intent_v2(
     hasher.update(custody_slot.as_ref());
     hasher.update(min_amount.to_le_bytes());
     hasher.finalize().into()
+}
+
+/// The address a v2 intent hash pins into its single destination slot: the
+/// program's own id.
+///
+/// v1 hashes `(transfer_nb, destinations[], mins[])` — real accounts the program
+/// will assert deltas on. A v2 intent has exactly one "destination" and it cannot
+/// be named at mint time, because the carrier's escrow does not exist yet. The
+/// slot therefore holds a sentinel that is constant per deployment and can never
+/// collide with a destination a depositor would choose.
+///
+/// Named, rather than passed positionally, so that no instruction file ever
+/// spells the convention: every v2 commitment goes through `commit_v2`. Passing
+/// this by hand is how a transposition with `executor` would compile cleanly and
+/// silently change every deposit address.
+#[inline(always)]
+pub fn custody_slot(program_id: &Address) -> &Address {
+    program_id
+}
+
+/// A v2 intent's commitment and the vault address it derives.
+pub struct IntentV2 {
+    pub salt: [u8; 32],
+    pub hash: [u8; 32],
+    pub address: Address,
+    pub bump: u8,
+}
+
+/// Terms → salt → hash → PDA, in one step.
+///
+/// The single entry point for both v2 instructions. Returning the salt alongside
+/// the hash is what lets a caller log the diagnostic and build its signer seeds
+/// without re-deriving anything.
+#[allow(clippy::too_many_arguments)]
+pub fn commit_v2(
+    program_id: &Address,
+    funder: &Address,
+    mint: &Address,
+    amount_in: u64,
+    terms: &Terms,
+    nonce: Option<u64>,
+    executor: &Address,
+    min_amount: u64,
+) -> Result<IntentV2, ProgramError> {
+    let salt = salt_v2(funder, terms, nonce);
+    let hash = hash_intent_v2(
+        funder,
+        mint,
+        amount_in,
+        &salt,
+        executor,
+        custody_slot(program_id),
+        min_amount,
+    );
+    let (address, bump) =
+        Address::derive_program_address(&[INTENT_PDA_SEED, hash.as_ref()], program_id)
+            .ok_or(IntentSolverError::InvalidPda)?;
+    Ok(IntentV2 {
+        salt,
+        hash,
+        address,
+        bump,
+    })
 }
 
 /// Materializes the byte string `salt_v2` hashes. Tests and formal-verification
@@ -423,6 +515,100 @@ mod tests {
             &[3],
         );
         assert_ne!(v1, baseline_hash());
+    }
+
+    #[test]
+    fn terms_decode_is_the_inverse_of_encode() {
+        let encoded = terms().encode();
+        let mut cursor = 0usize;
+        assert_eq!(Terms::decode(&encoded, &mut cursor).unwrap(), terms());
+        assert_eq!(cursor, Terms::LEN);
+    }
+
+    #[test]
+    fn terms_decode_refuses_every_truncation() {
+        let encoded = terms().encode();
+        for width in 0..Terms::LEN {
+            let mut cursor = 0usize;
+            assert!(Terms::decode(&encoded[..width], &mut cursor).is_err());
+        }
+    }
+
+    /// `commit_v2` must be exactly the composition of the three pinned
+    /// primitives, with the custody slot being the program id and nothing else.
+    /// This is the pin for a convention that used to live only as a positional
+    /// argument at each call site.
+    #[test]
+    fn commit_v2_pins_the_custody_slot_to_the_program_id() {
+        let program_id = addr(0x99);
+        let committed = commit_v2(
+            &program_id,
+            &addr(0x11),
+            &addr(0x22),
+            7,
+            &terms(),
+            Some(42),
+            &addr(0x44),
+            3,
+        )
+        .unwrap();
+
+        let salt = salt_v2(&addr(0x11), &terms(), Some(42));
+        assert_eq!(committed.salt, salt);
+        assert_eq!(
+            committed.hash,
+            hash_intent_v2(
+                &addr(0x11),
+                &addr(0x22),
+                7,
+                &salt,
+                &addr(0x44),
+                &program_id,
+                3
+            )
+        );
+
+        let (expected, bump) = Address::derive_program_address(
+            &[INTENT_PDA_SEED, committed.hash.as_ref()],
+            &program_id,
+        )
+        .unwrap();
+        assert_eq!(committed.address, expected);
+        assert_eq!(committed.bump, bump);
+    }
+
+    /// Two deployments of the same program never share a vault, because the
+    /// custody slot moves with the program id.
+    #[test]
+    fn commit_v2_separates_deployments() {
+        let one = commit_v2(
+            &addr(0x99),
+            &addr(0x11),
+            &addr(0x22),
+            7,
+            &terms(),
+            Some(42),
+            &addr(0x44),
+            3,
+        )
+        .unwrap();
+        let two = commit_v2(
+            &addr(0x98),
+            &addr(0x11),
+            &addr(0x22),
+            7,
+            &terms(),
+            Some(42),
+            &addr(0x44),
+            3,
+        )
+        .unwrap();
+        assert_eq!(
+            one.salt, two.salt,
+            "the salt does not depend on the program id"
+        );
+        assert_ne!(one.hash, two.hash);
+        assert_ne!(one.address, two.address);
     }
 
     #[test]

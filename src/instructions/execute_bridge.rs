@@ -22,7 +22,7 @@ use pinocchio::{
     AccountView, Address, ProgramResult,
 };
 
-use crate::bridge::commitment::{hash_intent_v2, resolve_terms, salt_v2};
+use crate::bridge::commitment::{commit_v2, resolve_terms};
 use crate::bridge::cpi_scan::{bind_accounts, invoke_all, scan_framing};
 use crate::bridge::log::log_bytes;
 use crate::bridge::prefix::parse_prefix;
@@ -131,31 +131,28 @@ pub fn execute_bridge(
         carrier.unbindable_mask(),
         &prefix.hints,
     )?;
-    let salt = salt_v2(funder.address(), &terms, prefix.nonce_for_salt());
-    let intent_hash = hash_intent_v2(
+    let intent = commit_v2(
+        program_id,
         funder.address(),
         &mint_pubkey,
         prefix.amount_in,
-        &salt,
+        &terms,
+        prefix.nonce_for_salt(),
         executor.address(),
-        program_id,
         prefix.min_amount,
-    );
+    )?;
 
-    let (pda_expected, bump) =
-        Address::derive_program_address(&[INTENT_PDA_SEED, intent_hash.as_ref()], program_id)
-            .ok_or(IntentSolverError::InvalidPda)?;
-    if pda.address() != &pda_expected {
+    if pda.address() != &intent.address {
         // The only diagnostic this program emits: without it a terms mismatch is
         // indistinguishable from a malformed request, and the operator has
         // nothing to diff against the bundle row.
-        log_bytes(&[&salt, &intent_hash]);
+        log_bytes(&[&intent.salt, &intent.hash]);
         return Err(IntentSolverError::InvalidPda.into());
     }
-    let bump_seed = [bump];
+    let bump_seed = [intent.bump];
     let pda_seed_arr = [
         Seed::from(INTENT_PDA_SEED),
-        Seed::from(intent_hash.as_ref()),
+        Seed::from(intent.hash.as_ref()),
         Seed::from(&bump_seed),
     ];
     let pda_signers = [Signer::from(&pda_seed_arr)];

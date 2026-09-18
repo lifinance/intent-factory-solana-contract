@@ -16,6 +16,7 @@ use crate::instructions::execute::execute;
 use crate::instructions::execute_bridge::execute_bridge;
 use crate::instructions::refund::refund;
 use crate::instructions::refund_foreign::refund_foreign;
+use crate::instructions::refund_foreign_bridge::refund_foreign_bridge;
 
 entrypoint!(process_instruction);
 
@@ -36,6 +37,7 @@ pub fn process_instruction(
         1 => refund(program_id, accounts, rest),
         2 => refund_foreign(program_id, accounts, rest),
         3 => execute_bridge(program_id, accounts, rest),
+        4 => refund_foreign_bridge(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
