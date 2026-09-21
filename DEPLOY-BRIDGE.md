@@ -85,6 +85,38 @@ The upgrade is `solana program deploy target/deploy-bridge/intent_factory.so --p
 key `FWBFaryt…`, which holds SOL, so the extend's signer-pays rule (see `DEPLOY.md`, upgrade path)
 is not a blocker here. Re-measure sizes and sha256s at upgrade time rather than reusing this table.
 
+### Upgrade sequence — rehearsed on a local validator 2026-09-21
+
+**Fund first.** An upgrade writes a fresh buffer that must be rent-exempt at the new size *before*
+the final transaction refunds it, so the payer needs the buffer rent, the extend top-up and the
+fees all at once: about **0.60 SOL** at 5080 lamports/byte (buffer 0.59300364 + top-up 0.00690880
++ ~0.002 fees). `FWBFaryt…` held 0.416 SOL on 2026-09-21; top it up before step 2 or the buffer
+writes fail partway (harmless — see the resume note below — but wasted fees).
+
+```bash
+# 1. build the bridge-only artifact and check it; anything but b6f54b0c… is the wrong binary
+cargo build-sbf -- --no-default-features && mkdir -p target/deploy-bridge && mv target/deploy/intent_factory.so target/deploy-bridge/intent_factory.so && shasum -a 256 target/deploy-bridge/intent_factory.so
+
+# 2. extend — the authority signs and pays; on this program the authority IS the payer
+solana program extend 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ 1360 -u mainnet-beta
+
+# 3. upgrade in place — no --final, no --max-len
+solana program deploy target/deploy-bridge/intent_factory.so --program-id 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ -u mainnet-beta --with-compute-unit-price 50000 --use-rpc --max-sign-attempts 30
+
+# 4. verify: Data Length 116568, Authority unchanged, dumped sha256 == artifact
+solana program show 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ -u mainnet-beta && solana program dump 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ /tmp/onchain-bridge.so -u mainnet-beta && shasum -a 256 /tmp/onchain-bridge.so
+```
+
+Use a paid RPC for step 3 (`-u <url>`): the public endpoint could not land the original deploy's
+buffer writes. If step 3 stops partway, nothing is upgraded and nothing is lost; resume onto the
+same buffer with `--buffer <ADDRESS>` from `solana program show --buffers`, never a fresh run.
+
+Rehearsed 2026-09-21 on the dumped mainnet bytes (`f96d0238…`, 115,208 B) with the payer as
+authority: extend cost 0.00947 SOL at the validator's 6960 rate (0.0069 on mainnet), upgrade net
+0.00064 SOL with the buffer rent refunded, dumped bytes byte-identical to the artifact, authority
+retained, no buffer left open. After the upgrade, extend the **Deployment record** above with the
+new slot, signature and sha256, and update `README.md`'s deployed-binary facts.
+
 ## Facts for this deployment
 
 | | |
