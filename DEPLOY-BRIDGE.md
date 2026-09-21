@@ -21,7 +21,9 @@ unaudited code. A separate address avoids that entirely:
 
 The cost is a second program id to configure and a second rent balance.
 
-## Deployment record
+## Deployment record — first deployment, since closed
+
+> **Closed 2026-09-21** (signature `2oEC4yDU5oayEoacQw1JzqnMGUu6NqaXewAFRHnY34r74XKWrc64rEmFBMSpbfwPwEtDm3izmZSvQzH8FnWQBPM3`, 0.58613548 SOL reclaimed to the payer) and redeployed at `4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea` — see **Redeployment record** below. Kept as the record of the first deployment; the id can never be reused.
 
 Deployed to mainnet in slot `449053071`, verified 2026-09-21.
 
@@ -178,7 +180,28 @@ Rehearsed 2026-09-21 on a local validator against the dumped mainnet bytes: the 
 the closed id is refused with "has been closed, use a new Program Id"; the fresh deploy landed at
 126,808 bytes with the dump's first 116,568 bytes hashing to the artifact.
 
-## Facts for this deployment
+## Redeployment record
+
+Deployed to mainnet in slot `449085899`, verified 2026-09-21. This is the live bridge program.
+
+| | |
+|---|---|
+| Program id | `4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea` |
+| ProgramData address | `9T2y96UkxrFUJQhi4XtVyi3PeRQNtFME7Dy4jpY53bJ7` |
+| Deploy signature | `2kqxQ4j6PpSGADRxDhr912j47M8CBz7qy1MW4aKNxHogLW5s1veWSTp8Q3g3jjofMtXHXGLXddEvg5mzCM7Rj5ms` |
+| Preceded by | close of `2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ` (signature `2oEC4yDU…`, 0.58613548 SOL reclaimed; that program had exactly one transaction, its deploy, and was never invoked) |
+| Authority | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy` — the deploying key; the custody note in the first record still applies |
+| Data length | 126,808 bytes = artifact 116,568 + 10,240 headroom (`--max-len 126808`) |
+| On-chain sha256 | `b6f54b0c2acab84cfca7cbdc37f5a1e4c30a69d48e06501abb6295b62b3deaff` over the first 116,568 bytes of the dump; the tail is zero padding |
+| Source commit | `e1c7a20` (`min_out` + custody from the carrier slice) on `feat/exbe-599-execute-bridge`; the runbook commits that follow it change no code |
+| Held in ProgramData | 0.64506348 SOL, recoverable via close |
+| Actual cost | payer 0.415998257 → 1.002133737 after the reclaim → 0.355585499 after the deploy: 0.646548238 SOL net, of which 0.64506348 is rent |
+| Buffers left open | none |
+
+The next larger build fits without an extend up to 126,808 bytes; beyond that the loader's
+10,240-byte extend minimum applies again.
+
+## Facts for the first deployment (`2djkix1y…`, closed)
 
 | | |
 |---|---|
@@ -206,7 +229,7 @@ Either accept that for a program that holds only in-flight cross-chain deposits,
 or hand the authority to the dedicated key immediately after deploying:
 
 ```bash
-solana program set-upgrade-authority 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ \
+solana program set-upgrade-authority 4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea \
   --new-upgrade-authority 6kSVPt33de1WyPWsUvKrQirYVpHdTQDAQYkShuUboijB \
   -u mainnet-beta
 ```
@@ -291,12 +314,13 @@ solana program deploy target/deploy-bridge/intent_factory.so \
 ## Verify
 
 ```bash
-solana program show 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ -u mainnet-beta
-solana program dump 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ /tmp/onchain.so -u mainnet-beta
-shasum -a 256 /tmp/onchain.so
+solana program show 4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea -u mainnet-beta
+solana program dump 4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea /tmp/onchain.so -u mainnet-beta
+head -c 116568 /tmp/onchain.so | shasum -a 256
 ```
 
-`Data Length` must read 115208, the sha256 must match the table, and `Authority`
+`Data Length` must read 126808, the first 116,568 bytes of the dump must hash to the artifact
+(`b6f54b0c…`; the tail is zero padding), and `Authority`
 must not read `none` — if it does, the rent is unrecoverable and the deploy has
 to be redone at a new address.
 
@@ -327,7 +351,7 @@ simply not routing traffic here. The program can be closed to reclaim its rent
 once no intent PDA holds funds:
 
 ```bash
-solana program close 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ \
+solana program close 4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea \
   --recipient FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy \
   -u mainnet-beta
 ```
