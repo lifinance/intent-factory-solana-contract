@@ -78,7 +78,7 @@ to `2djkix1y…` until it is upgraded, and no SDK exists yet that could.
 | Full build | 142,904 bytes, sha256 `42e0b250a0adb19179c69f60efdb685b579ce039fc518b6f6fd9271a56ae31d0` |
 | Tests | 216 green on the full build; 32/32 `execute_bridge` and 30/31 `refund_foreign_bridge` against the bridge-only ELF (the one divergence is the documented variant-2 cross-version test) |
 | Wrapped sponsored route | 1,124 B, 108 B of headroom (`measure-wrap.mjs`) |
-| Extend needed | ProgramData is exact-fit at 115,208 B → `solana program extend 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ 1360` |
+| Extend needed | ProgramData is exact-fit at 115,208 B, but the loader refuses any extend under **10,240 bytes** (seen on mainnet 2026-09-21), so `solana program extend … 10240` → 125,448 B, leaving 8,880 B of headroom |
 
 The upgrade is `solana program deploy target/deploy-bridge/intent_factory.so --program-id
 2djkix1y… --upgrade-authority <authority>` after the extend. The authority is still the deploying
@@ -89,22 +89,26 @@ is not a blocker here. Re-measure sizes and sha256s at upgrade time rather than 
 
 **Fund first.** An upgrade writes a fresh buffer that must be rent-exempt at the new size *before*
 the final transaction refunds it, so the payer needs the buffer rent, the extend top-up and the
-fees all at once: about **0.60 SOL** at 5080 lamports/byte (buffer 0.59300364 + top-up 0.00690880
-+ ~0.002 fees). `FWBFaryt…` held 0.416 SOL on 2026-09-21; top it up before step 2 or the buffer
+fees all at once: about **0.65 SOL** at 5080 lamports/byte (buffer 0.59300364 + top-up 0.05201920
+for the 10,240-byte extend + ~0.002 fees). `FWBFaryt…` held 0.416 SOL on 2026-09-21; top it up before step 2 or the buffer
 writes fail partway (harmless — see the resume note below — but wasted fees).
 
 ```bash
 # 1. build the bridge-only artifact and check it; anything but b6f54b0c… is the wrong binary
 cargo build-sbf -- --no-default-features && mkdir -p target/deploy-bridge && mv target/deploy/intent_factory.so target/deploy-bridge/intent_factory.so && shasum -a 256 target/deploy-bridge/intent_factory.so
 
-# 2. extend — the authority signs and pays; on this program the authority IS the payer
-solana program extend 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ 1360 -u mainnet-beta
+# 2. extend by the loader MINIMUM of 10240, not the 1360-byte delta: mainnet refuses smaller extends
+#    ("ExtendProgram requires a minimum of 10240 additional bytes"), and `program deploy`'s own
+#    auto-extend requests exactly the delta so it fails the same way. The authority signs and pays;
+#    on this program the authority IS the payer.
+solana program extend 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ 10240 -u mainnet-beta
 
 # 3. upgrade in place — no --final, no --max-len
 solana program deploy target/deploy-bridge/intent_factory.so --program-id 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ -u mainnet-beta --with-compute-unit-price 50000 --use-rpc --max-sign-attempts 30
 
-# 4. verify: Data Length 116568, Authority unchanged, dumped sha256 == artifact
-solana program show 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ -u mainnet-beta && solana program dump 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ /tmp/onchain-bridge.so -u mainnet-beta && shasum -a 256 /tmp/onchain-bridge.so
+# 4. verify: Data Length 125448, Authority unchanged. The dump is zero-padded to the account
+#    length, so hash its first 116568 bytes — that must equal the artifact's sha256.
+solana program show 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ -u mainnet-beta && solana program dump 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ /tmp/onchain-bridge.so -u mainnet-beta && head -c 116568 /tmp/onchain-bridge.so | shasum -a 256
 ```
 
 Use a paid RPC for step 3 (`-u <url>`): the public endpoint could not land the original deploy's
@@ -112,9 +116,15 @@ buffer writes. If step 3 stops partway, nothing is upgraded and nothing is lost;
 same buffer with `--buffer <ADDRESS>` from `solana program show --buffers`, never a fresh run.
 
 Rehearsed 2026-09-21 on the dumped mainnet bytes (`f96d0238…`, 115,208 B) with the payer as
-authority: extend cost 0.00947 SOL at the validator's 6960 rate (0.0069 on mainnet), upgrade net
-0.00064 SOL with the buffer rent refunded, dumped bytes byte-identical to the artifact, authority
-retained, no buffer left open. After the upgrade, extend the **Deployment record** above with the
+authority, twice. The first run extended by the exact 1,360-byte delta, which the local validator
+accepted and mainnet then refused — the local validator does not enforce the 10,240 floor, so it
+cannot catch this. The second run extended by 10,240: cost 0.0713 SOL at the validator's 6960 rate
+(0.0520 on mainnet), the upgrade found enough room and did not extend again, net 0.0006 SOL with
+the buffer rent refunded, the dump came back 125,448 bytes with an all-zero tail whose first
+116,568 bytes hash to the artifact, authority retained, no buffer left open.
+
+After this upgrade the account is no longer exact-fit: 8,880 B of headroom means later builds up
+to 125,448 B upgrade without an extend, and the size check is "the first N bytes of the dump". After the upgrade, extend the **Deployment record** above with the
 new slot, signature and sha256, and update `README.md`'s deployed-binary facts.
 
 ## Facts for this deployment

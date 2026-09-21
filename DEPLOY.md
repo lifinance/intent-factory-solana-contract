@@ -124,6 +124,12 @@ Consequence: restore the 1Password key **before the extend**, not just before th
 deploy — and **that key must hold SOL**. As of 2026-09-21
 `6kSVPt33de1WyPWsUvKrQirYVpHdTQDAQYkShuUboijB` holds **0 SOL**. Fund it first.
 
+The loader also refuses any extend smaller than **10,240 bytes** unless it reaches the maximum
+account size (mainnet, 2026-09-21: "ExtendProgram requires a minimum of 10240 additional bytes").
+`solana program deploy`'s auto-extend on upgrade requests exactly the delta, so it fails the same
+way; extend manually by `max(delta, 10240)` first. The local validator does not enforce the floor,
+so a rehearsal cannot catch it. This deployment's delta (34,136) clears it on its own.
+
 ### 2. Mainnet rent is 5080 lamports/byte, not the 6960 in force at deploy
 
 ```bash
