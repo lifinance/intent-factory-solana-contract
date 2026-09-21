@@ -64,6 +64,9 @@ cross-chain deposits, or run the handover in the authority section below.
 
 ## Pending upgrade — `min_out` and the custody slot (2026-09-21)
 
+> **Superseded 2026-09-21 by the close-and-redeploy route in the next section.** Kept because it
+> documents the in-place path and the loader's 10,240-byte extend floor.
+
 The bytes deployed above read a **27-byte** `execute_bridge` prefix and a **129-byte**
 `refund_foreign_bridge` payload, with custody in a header slot. The current source (EXBE-599
 addendum) extends the preimage with a committed destination-output floor `min_out:u128` — 43-byte
@@ -126,6 +129,54 @@ the buffer rent refunded, the dump came back 125,448 bytes with an all-zero tail
 After this upgrade the account is no longer exact-fit: 8,880 B of headroom means later builds up
 to 125,448 B upgrade without an extend, and the size check is "the first N bytes of the dump". After the upgrade, extend the **Deployment record** above with the
 new slot, signature and sha256, and update `README.md`'s deployed-binary facts.
+
+## Redeployment route (decided 2026-09-21): close, reclaim, deploy fresh
+
+Instead of extending the exact-fit account by the loader's 10,240-byte minimum and upgrading in
+place, close `2djkix1y…`, reclaim its rent, and deploy the current source at a **new address**.
+
+Why this is safe now, and only now: the program has exactly one transaction on it — its deploy —
+so it was never invoked, and no v2 intent has ever been minted (no software can derive a v2
+address yet). Nothing is stranded by closing. A closed program id can never be reused, so the
+redeploy needs a new keypair; every place that names the old id (this file, `README.md`,
+EXBE-599, EXBE-600) moves to the new one after the deploy lands.
+
+Why it beats the in-place upgrade today: the reclaimed rent funds the fresh deploy with no top-up,
+and the new account can carry headroom from the start so the EXBE-607 and EXBE-608 builds upgrade
+without another extend.
+
+| | |
+|---|---|
+| Program to close | `2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ` — returns 0.58613548 SOL to the payer; `deploy-keys/intent_factory-bridge-keypair.json` becomes inert |
+| New program id | `4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea` (confirmed unoccupied 2026-09-21) |
+| New program keypair | `deploy-keys/intent_factory-bridge-2-keypair.json` (gitignored) — **back it up offline before deploying** |
+| Artifact | `target/deploy-bridge/intent_factory.so`, 116,568 B, sha256 `b6f54b0c2acab84cfca7cbdc37f5a1e4c30a69d48e06501abb6295b62b3deaff` |
+| Sizing | `--max-len 126808` = artifact + 10,240 B headroom; rent 0.64506348 SOL at 5080/byte. Exact-fit alternative: omit the flag, 0.59304428 SOL, and the next larger build needs the 10,240 extend first |
+| Payer after the close | ≈1.002 SOL against ≈0.647 needed |
+| Verification | `Data Length` 126808, authority `FWBFaryt…`; the dump is zero-padded, so hash its first 116,568 bytes |
+
+```bash
+# 1. artifact — must print b6f54b0c…
+cargo build-sbf -- --no-default-features && mkdir -p target/deploy-bridge && mv target/deploy/intent_factory.so target/deploy-bridge/intent_factory.so && shasum -a 256 target/deploy-bridge/intent_factory.so
+
+# 2. close and reclaim — irreversible; the CLI refuses without --bypass-warning
+solana program close 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ --recipient FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy --bypass-warning -u mainnet-beta
+
+# 3. fresh deploy with headroom, over a paid RPC; no --final
+solana program deploy target/deploy-bridge/intent_factory.so --program-id deploy-keys/intent_factory-bridge-2-keypair.json --max-len 126808 -u <paid-rpc-url> --with-compute-unit-price 50000 --use-rpc --max-sign-attempts 30
+
+# 4. verify
+solana program show 4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea -u mainnet-beta && solana program dump 4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea /tmp/onchain-bridge.so -u mainnet-beta && head -c 116568 /tmp/onchain-bridge.so | shasum -a 256
+```
+
+If step 3 stops partway nothing is deployed; resume onto the same buffer with `--buffer <ADDRESS>`
+from `solana program show --buffers`. If it must be abandoned, `solana program close --buffers`
+returns the buffer rent.
+
+Rehearsed 2026-09-21 on a local validator against the dumped mainnet bytes: the close without
+`--bypass-warning` is refused by the CLI; with it, the full ProgramData rent came back; a deploy to
+the closed id is refused with "has been closed, use a new Program Id"; the fresh deploy landed at
+126,808 bytes with the dump's first 116,568 bytes hashing to the artifact.
 
 ## Facts for this deployment
 
