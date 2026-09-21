@@ -104,24 +104,26 @@ Rule of thumb:
 term hints, so its data length is:
 
 ```text
-execute_bridge_ix_data_len = 28 + H + Σ_j (4 + 2·V_j + D_j)
+execute_bridge_ix_data_len = 44 + H + Σ_j (4 + 2·V_j + D_j)
 ```
 
-- `28` = variant(1) + flags(1) + amount_in(8) + nonce(8) + min_amount(8) + hint_mask(1) + cpi_count(1)
+- `44` = variant(1) + flags(1) + amount_in(8) + nonce(8) + min_amount(8) + min_out(16) + hint_mask(1) + cpi_count(1)
 - `H` = `8·b0 + 32·b1 + 32·b2` for the set hint bits (chain, recipient, token); `0` for a carrier that
   binds every term, which is the only carrier registered today
 - per CPI `j`: `acc_count(1) + override_count(1) + 2·V_j + inner_data_len(2) + D_j`
 
-Compared with `execute` (`43 + 8T + …`), the fixed prefix is 14 bytes smaller: the 32-byte salt is
-replaced by an 8-byte nonce, and the transfer-check section is a single implicit slot.
+Compared with `execute` (`43 + 8T + …`), the fixed prefix is 1 byte larger: the 32-byte salt is
+replaced by an 8-byte nonce plus a 16-byte output floor, and the transfer-check section is a single
+implicit slot rather than `8T` bytes of minimums.
 
 Account count:
 
 ```text
-N_accounts = 4 + I_spl + 1 + Σ_j acc_count_j
+N_accounts = 4 + I_spl + Σ_j acc_count_j
 ```
 
-where `I_spl = 1` when the source is SPL, and the `+1` is the custody slot.
+where `I_spl = 1` when the source is SPL. Custody is not a header slot — the program reads it from the
+carrier's own CPI slice, so it costs no extra account index.
 
 ### Measured: lifiIntents, 20 USDC Solana → Base
 
@@ -133,8 +135,8 @@ From the captured sponsored route (`tests/fixtures/lifi_intents_open_sponsored.b
 | Carrier route as returned by `li.quest` | 1,171 B, 2 signers, 0 lookup tables |
 | `open` instruction data | 393 B, 12 accounts (callee + 11) |
 | Fee `TransferChecked` | 10 B, 5 accounts |
-| `execute_bridge` ix data | 461 B = 28 + (4+2+393) + (4+2+10) |
-| **Wrapped v0 transaction** | **1,109 B** — 123 B of headroom, no lookup table |
+| `execute_bridge` ix data | 477 B = 44 + (4+2+393) + (4+2+10) |
+| **Wrapped v0 transaction** | **1,124 B** — 108 B of headroom, no lookup table |
 | Compute units | 113,164 (the bare `open` costs 51,609 on mainnet) |
 
 The wrap is *smaller* than the route it wraps: IF drops one transaction signature (the PDA signs
@@ -182,14 +184,14 @@ Typical baseline (`T=1`):
 The only instruction here with a **constant** size — no transfer section, no hints, no CPI section:
 
 ```text
-refund_foreign_bridge_ix_data_len = 130
+refund_foreign_bridge_ix_data_len = 146
 ```
 
-`variant(1) + flags(1) + amount_in(8) + nonce(8) + min_amount(8) + bound_mint(32) + terms(72)`, where
+`variant(1) + flags(1) + amount_in(8) + nonce(8) + min_amount(8) + min_out(16) + bound_mint(32) + terms(72)`, where
 `terms` is `dest_chain_id(8) + recipient(32) + dest_token(32)`.
 
-Against v1's `refund_foreign` at `74 + 40T`: 114 bytes at `T = 1`, 154 at `T = 2`. So v2 costs 16 bytes
-more than a single-destination v1 refund and less than a two-destination one, and never varies.
+Against v1's `refund_foreign` at `74 + 40T`: 114 bytes at `T = 1`, 154 at `T = 2`. So v2 costs 32 bytes
+more than a single-destination v1 refund and 8 less than a two-destination one, and never varies.
 
 Account metas are identical to `refund` / `refund_foreign`:
 

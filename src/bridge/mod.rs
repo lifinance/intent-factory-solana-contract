@@ -43,6 +43,10 @@ pub struct BindCtx<'a> {
     pub mint: &'a Address,
     pub from_program: &'a Address,
     pub min_amount: u64,
+    /// The committed destination-output floor, in raw units of `dest_token` on
+    /// `dest_chain_id`. Compared against what the carrier promises: the program
+    /// can observe nothing on the destination, so the promise is the leg it binds.
+    pub min_out: u128,
     /// `Clock::unix_timestamp` at execution.
     pub now: i64,
 }
@@ -78,12 +82,14 @@ pub trait Arm {
     /// delta must equal exactly.
     fn amount(decoded: &Self::Decoded) -> u64;
 
-    /// Re-derives the account the carrier credits.
+    /// Re-derives the account the carrier credits and names the inner-account
+    /// slot that must hold it, so the instruction snapshots custody from the
+    /// carrier's own slice rather than from an extra header account.
     fn custody_account(
         decoded: &Self::Decoded,
         ctx: &BindCtx,
         inner_accounts: &[AccountView],
-    ) -> Result<Address, ProgramError>;
+    ) -> Result<(usize, Address), ProgramError>;
 }
 
 /// Every carrier program this build can decode. `bind_accounts` refuses a batch
@@ -151,7 +157,7 @@ impl Carrier {
         &self,
         ctx: &BindCtx,
         inner_accounts: &[AccountView],
-    ) -> Result<Address, ProgramError> {
+    ) -> Result<(usize, Address), ProgramError> {
         match self {
             Carrier::LifiIntents(order) => {
                 lifi_intents::LifiIntents::custody_account(order, ctx, inner_accounts)

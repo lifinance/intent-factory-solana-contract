@@ -57,6 +57,9 @@ pub enum IntentSolverError {
     CustodyAccountMismatch = 32,
     /// Custody received a different amount than the carrier instruction declared.
     CustodyDeltaMismatch = 33,
+    /// The carrier promises less destination output than the intent's committed
+    /// minimum (`min_out`).
+    BridgeOutputBelowMin = 34,
 }
 
 impl From<IntentSolverError> for ProgramError {

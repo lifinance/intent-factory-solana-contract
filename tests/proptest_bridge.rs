@@ -116,6 +116,7 @@ proptest! {
         amount_in in any::<u64>(),
         nonce in any::<u64>(),
         min_amount in any::<u64>(),
+        min_out in any::<u128>(),
         mask in 0u8..=HINT_ALL,
         chain in any::<u64>(),
         recipient in prop::array::uniform32(any::<u8>()),
@@ -129,6 +130,7 @@ proptest! {
         bytes.extend_from_slice(&amount_in.to_le_bytes());
         bytes.extend_from_slice(&nonce.to_le_bytes());
         bytes.extend_from_slice(&min_amount.to_le_bytes());
+        bytes.extend_from_slice(&min_out.to_le_bytes());
         bytes.push(mask);
         if mask & HINT_CHAIN != 0 { bytes.extend_from_slice(&chain.to_le_bytes()); }
         if mask & HINT_RECIPIENT != 0 { bytes.extend_from_slice(&recipient); }
@@ -139,6 +141,7 @@ proptest! {
         prop_assert_eq!(cursor, bytes.len());
         prop_assert_eq!(prefix.amount_in, amount_in);
         prop_assert_eq!(prefix.min_amount, min_amount);
+        prop_assert_eq!(prefix.min_out, min_out);
         prop_assert_eq!(prefix.cpi_count, cpi_count);
         prop_assert_eq!(prefix.is_perpetual(), perpetual);
         prop_assert_eq!(prefix.nonce_for_salt(), if perpetual { None } else { Some(nonce) });
@@ -190,6 +193,7 @@ proptest! {
         amount_in in any::<u64>(),
         nonce in any::<u64>(),
         min_amount in any::<u64>(),
+        min_out in any::<u128>(),
         bound_mint in prop::array::uniform32(any::<u8>()),
         dest_chain_id in any::<u64>(),
         recipient in prop::array::uniform32(any::<u8>()),
@@ -203,6 +207,7 @@ proptest! {
         bytes.extend_from_slice(&amount_in.to_le_bytes());
         bytes.extend_from_slice(&nonce.to_le_bytes());
         bytes.extend_from_slice(&min_amount.to_le_bytes());
+        bytes.extend_from_slice(&min_out.to_le_bytes());
         bytes.extend_from_slice(&bound_mint);
         bytes.extend_from_slice(&terms.encode());
         prop_assert_eq!(bytes.len(), RefundBridgePrefix::LEN);
@@ -210,6 +215,7 @@ proptest! {
         let prefix = parse_refund_prefix(&bytes).unwrap();
         prop_assert_eq!(prefix.amount_in, amount_in);
         prop_assert_eq!(prefix.min_amount, min_amount);
+        prop_assert_eq!(prefix.min_out, min_out);
         prop_assert_eq!(prefix.bound_mint.as_array(), &bound_mint);
         prop_assert_eq!(prefix.terms, terms);
         prop_assert_eq!(prefix.is_perpetual(), perpetual);
@@ -224,6 +230,7 @@ proptest! {
         bytes.extend_from_slice(&1u64.to_le_bytes());
         bytes.extend_from_slice(&2u64.to_le_bytes());
         bytes.extend_from_slice(&3u64.to_le_bytes());
+        bytes.extend_from_slice(&4u128.to_le_bytes());
         bytes.extend_from_slice(&[0x22u8; 32]);
         bytes.extend_from_slice(&Terms { dest_chain_id: 8453, recipient: [0x66; 32], dest_token: [0x77; 32] }.encode());
         prop_assert!(parse_refund_prefix(&bytes).is_ok());

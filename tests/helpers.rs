@@ -349,6 +349,13 @@ pub fn be_u256(value: u64) -> [u8; 32] {
     word
 }
 
+/// A 32-byte big-endian `u256` from a `u128`, the way the carrier encodes amounts.
+pub fn be_u256_u128(value: u128) -> [u8; 32] {
+    let mut word = [0u8; 32];
+    word[16..].copy_from_slice(&value.to_be_bytes());
+    word
+}
+
 /// Base USDC, the destination token of the captured route.
 pub const CAPTURED_DEST_TOKEN: [u8; 20] = [
     0x83, 0x35, 0x89, 0xfc, 0xd6, 0xed, 0xb6, 0xe0, 0x8f, 0x4c, 0x7c, 0x32, 0xd4, 0xf7, 0x1b, 0x54,
@@ -365,6 +372,9 @@ pub const CAPTURED_EXPIRES: u32 = 1_789_755_579;
 pub const CAPTURED_FILL_DEADLINE: u32 = 1_789_589_979;
 pub const CAPTURED_DEST_CHAIN: u64 = 8453;
 pub const CAPTURED_INPUT_AMOUNT: u64 = 19_950_000;
+/// `outputs[0].amount` of the captured route (`FIXTURE_OPEN[284..316]`): the
+/// quote's `toAmountMin`, and the default committed output floor in tests.
+pub const CAPTURED_OUTPUT_AMOUNT: u128 = 19_932_910;
 
 impl OpenParams {
     /// The captured route with `user`, `input_token` and `input_amount` swapped
@@ -506,6 +516,7 @@ pub fn derive_intent_pda_v2(
     terms: &Terms,
     nonce: Option<u64>,
     min_amount: u64,
+    min_out: u128,
 ) -> Pubkey {
     let to_addr = |pk: &Pubkey| Address::new_from_array(pk.to_bytes());
     // Through `commit_v2` rather than composing the primitives here: the custody
@@ -520,6 +531,7 @@ pub fn derive_intent_pda_v2(
         nonce,
         &to_addr(executor),
         min_amount,
+        min_out,
     )
     .expect("v2 commitment");
     Pubkey::new_from_array(*intent.address.as_array())
@@ -532,6 +544,7 @@ pub fn execute_bridge_data(
     amount_in: u64,
     nonce: u64,
     min_amount: u64,
+    min_out: u128,
     hint_mask: u8,
     hints: &[u8],
     cpi_blocks: &[Vec<u8>],
@@ -542,6 +555,7 @@ pub fn execute_bridge_data(
     data.extend_from_slice(&amount_in.to_le_bytes());
     data.extend_from_slice(&nonce.to_le_bytes());
     data.extend_from_slice(&min_amount.to_le_bytes());
+    data.extend_from_slice(&min_out.to_le_bytes());
     data.push(hint_mask);
     data.extend_from_slice(hints);
     data.push(cpi_blocks.len() as u8);
@@ -552,7 +566,8 @@ pub fn execute_bridge_data(
 }
 
 /// Builds an SPL-source `execute_bridge` instruction: the v1 header, the source
-/// ATA, the custody slot, then each CPI's accounts.
+/// ATA, then each CPI's accounts. Custody is the carrier's own account inside
+/// its slice; no header slot carries it.
 #[allow(clippy::too_many_arguments)]
 pub fn build_execute_bridge_instruction(
     program_id: Pubkey,
@@ -561,7 +576,6 @@ pub fn build_execute_bridge_instruction(
     funder: Pubkey,
     token_program: Pubkey,
     pda_ata: Pubkey,
-    custody: Pubkey,
     cpi_accounts: Vec<AccountMeta>,
     data: Vec<u8>,
 ) -> Instruction {
@@ -571,7 +585,6 @@ pub fn build_execute_bridge_instruction(
         AccountMeta::new_readonly(funder, false),
         AccountMeta::new_readonly(token_program, false),
         AccountMeta::new(pda_ata, false),
-        AccountMeta::new(custody, false),
     ];
     metas.extend(cpi_accounts);
     Instruction::new_with_bytes(program_id, &data, metas)
@@ -591,13 +604,14 @@ pub fn refund_bridge_terms() -> Terms {
     }
 }
 
-/// `refund_foreign_bridge` (variant 4) instruction data: a fixed 130 bytes.
+/// `refund_foreign_bridge` (variant 4) instruction data: a fixed 146 bytes.
 #[allow(clippy::too_many_arguments)]
 pub fn refund_foreign_bridge_payload(
     flags: u8,
     amount_in: u64,
     nonce: u64,
     min_amount: u64,
+    min_out: u128,
     bound_mint: &Pubkey,
     terms: &Terms,
 ) -> Vec<u8> {
@@ -607,6 +621,7 @@ pub fn refund_foreign_bridge_payload(
     data.extend_from_slice(&amount_in.to_le_bytes());
     data.extend_from_slice(&nonce.to_le_bytes());
     data.extend_from_slice(&min_amount.to_le_bytes());
+    data.extend_from_slice(&min_out.to_le_bytes());
     data.extend_from_slice(&bound_mint.to_bytes());
     data.extend_from_slice(&terms.encode());
     data

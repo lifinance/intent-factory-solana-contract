@@ -10,7 +10,7 @@
 //! terms = dest_chain_id(LE) ‖ recipient ‖ dest_token                    (72 bytes)
 //! salt  = sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE)])
 //! hash  = sha256("isv2" ‖ funder ‖ mint ‖ amount_in(LE) ‖ salt ‖ executor
-//!                ‖ 0x01 ‖ custody_slot ‖ min_amount(LE))
+//!                ‖ 0x01 ‖ custody_slot ‖ min_amount(LE) ‖ min_out(LE, 16))
 //! ```
 //!
 //! `execute_bridge` never receives the salt: it decodes the carrier instruction,
@@ -197,7 +197,17 @@ pub fn salt_v2(funder: &Address, terms: &Terms, nonce: Option<u64>) -> [u8; 32] 
 }
 
 /// `sha256("isv2" ‖ funder ‖ mint ‖ amount_in(LE) ‖ salt ‖ executor ‖ 0x01
-/// ‖ custody_slot ‖ min_amount(LE))` — v1's field order with `transfer_nb = 1`.
+/// ‖ custody_slot ‖ min_amount(LE) ‖ min_out(LE, 16))` — v1's field order with
+/// `transfer_nb = 1`, then the destination-output floor.
+///
+/// The two floors are hash fields rather than salt fields on purpose. The salt
+/// is rebuilt from the carrier's decoded values, so it can only express
+/// equality; a floor is an inequality, so it travels in instruction data,
+/// enters the hash from there, and the arm compares the carrier's promise
+/// against it. `min_amount` is the least the carrier must take on this chain;
+/// `min_out` is the least it must promise to deliver, in raw units of the
+/// committed destination token.
+#[allow(clippy::too_many_arguments)]
 pub fn hash_intent_v2(
     funder: &Address,
     mint: &Address,
@@ -206,6 +216,7 @@ pub fn hash_intent_v2(
     executor: &Address,
     custody_slot: &Address,
     min_amount: u64,
+    min_out: u128,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(PREIMAGE_DOMAIN_V2);
@@ -217,6 +228,7 @@ pub fn hash_intent_v2(
     hasher.update([BRIDGE_TRANSFER_NB]);
     hasher.update(custody_slot.as_ref());
     hasher.update(min_amount.to_le_bytes());
+    hasher.update(min_out.to_le_bytes());
     hasher.finalize().into()
 }
 
@@ -261,6 +273,7 @@ pub fn commit_v2(
     nonce: Option<u64>,
     executor: &Address,
     min_amount: u64,
+    min_out: u128,
 ) -> Result<IntentV2, ProgramError> {
     let salt = salt_v2(funder, terms, nonce);
     let hash = hash_intent_v2(
@@ -271,6 +284,7 @@ pub fn commit_v2(
         executor,
         custody_slot(program_id),
         min_amount,
+        min_out,
     );
     let (address, bump) =
         Address::derive_program_address(&[INTENT_PDA_SEED, hash.as_ref()], program_id)
@@ -300,6 +314,7 @@ pub fn salt_preimage_v2(funder: &Address, terms: &Terms, nonce: Option<u64>) -> 
 /// Materializes the byte string `hash_intent_v2` hashes. Tests and
 /// formal-verification harnesses only; pinned by `preimage_matches_hash_v2`.
 #[cfg(any(test, kani))]
+#[allow(clippy::too_many_arguments)]
 pub fn intent_preimage_v2(
     funder: &Address,
     mint: &Address,
@@ -308,6 +323,7 @@ pub fn intent_preimage_v2(
     executor: &Address,
     custody_slot: &Address,
     min_amount: u64,
+    min_out: u128,
 ) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(PREIMAGE_DOMAIN_V2);
@@ -319,6 +335,7 @@ pub fn intent_preimage_v2(
     v.push(BRIDGE_TRANSFER_NB);
     v.extend_from_slice(custody_slot.as_ref());
     v.extend_from_slice(&min_amount.to_le_bytes());
+    v.extend_from_slice(&min_out.to_le_bytes());
     v
 }
 
@@ -348,6 +365,7 @@ mod tests {
             &addr(0x44),
             &addr(0x55),
             3,
+            5,
         )
     }
 
@@ -357,9 +375,9 @@ mod tests {
     #[test]
     fn known_answer_vector_hash_v2() {
         let expected: [u8; 32] = [
-            0xf0, 0x82, 0xa6, 0xb4, 0x11, 0x43, 0x9a, 0x54, 0xa9, 0x3a, 0xf9, 0x63, 0xab, 0x0b,
-            0x72, 0xf8, 0xcc, 0xe2, 0x8f, 0xee, 0x28, 0xab, 0x66, 0xce, 0xd3, 0xec, 0xd4, 0x80,
-            0xf6, 0xd7, 0x35, 0xb7,
+            0xca, 0x21, 0x41, 0xf9, 0xea, 0x65, 0x54, 0xaf, 0x32, 0xf4, 0xd1, 0xaf, 0x34, 0x37,
+            0xd5, 0xa5, 0xef, 0x66, 0xde, 0xf3, 0x09, 0x43, 0xcb, 0x85, 0xe5, 0xe0, 0x93, 0xf5,
+            0x47, 0x10, 0xa9, 0x4f,
         ];
         assert_eq!(baseline_hash(), expected);
     }
@@ -400,7 +418,8 @@ mod tests {
                 &[0x33; 32],
                 &addr(0x44),
                 &addr(0x55),
-                3
+                3,
+                5
             )
         );
         assert_ne!(
@@ -412,7 +431,8 @@ mod tests {
                 &[0x33; 32],
                 &addr(0x44),
                 &addr(0x55),
-                3
+                3,
+                5
             )
         );
         assert_ne!(
@@ -424,7 +444,8 @@ mod tests {
                 &[0x33; 32],
                 &addr(0x44),
                 &addr(0x55),
-                3
+                3,
+                5
             )
         );
         let mut salt2 = [0x33; 32];
@@ -438,7 +459,8 @@ mod tests {
                 &salt2,
                 &addr(0x44),
                 &addr(0x55),
-                3
+                3,
+                5
             )
         );
         assert_ne!(
@@ -450,7 +472,8 @@ mod tests {
                 &[0x33; 32],
                 &other,
                 &addr(0x55),
-                3
+                3,
+                5
             )
         );
         assert_ne!(
@@ -462,7 +485,8 @@ mod tests {
                 &[0x33; 32],
                 &addr(0x44),
                 &other,
-                3
+                3,
+                5
             )
         );
         assert_ne!(
@@ -474,7 +498,21 @@ mod tests {
                 &[0x33; 32],
                 &addr(0x44),
                 &addr(0x55),
-                4
+                4,
+                5
+            )
+        );
+        assert_ne!(
+            base,
+            hash_intent_v2(
+                &addr(0x11),
+                &addr(0x22),
+                7,
+                &[0x33; 32],
+                &addr(0x44),
+                &addr(0x55),
+                3,
+                6
             )
         );
     }
@@ -550,6 +588,7 @@ mod tests {
             Some(42),
             &addr(0x44),
             3,
+            5,
         )
         .unwrap();
 
@@ -564,7 +603,8 @@ mod tests {
                 &salt,
                 &addr(0x44),
                 &program_id,
-                3
+                3,
+                5
             )
         );
 
@@ -590,6 +630,7 @@ mod tests {
             Some(42),
             &addr(0x44),
             3,
+            5,
         )
         .unwrap();
         let two = commit_v2(
@@ -601,6 +642,7 @@ mod tests {
             Some(42),
             &addr(0x44),
             3,
+            5,
         )
         .unwrap();
         assert_eq!(
@@ -630,10 +672,11 @@ mod tests {
             &addr(0x44),
             &addr(0x55),
             3,
+            5,
         );
         // domain(4) + funder(32) + mint(32) + amount(8) + salt(32) + executor(32)
-        // + transfer_nb(1) + custody(32) + min(8)
-        assert_eq!(pre.len(), 181);
+        // + transfer_nb(1) + custody(32) + min(8) + min_out(16)
+        assert_eq!(pre.len(), 197);
         assert_eq!(&Sha256::digest(&pre)[..], &baseline_hash()[..]);
     }
 

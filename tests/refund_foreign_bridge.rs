@@ -22,6 +22,7 @@ use solana_pubkey::Pubkey;
 
 const AMOUNT_IN: u64 = 20_000_000;
 const MIN_AMOUNT: u64 = 19_950_000;
+const MIN_OUT: u128 = 19_932_910;
 const NONCE: u64 = 42;
 const RECOVERED: u64 = 1_234_567;
 const DECIMALS: u8 = 6;
@@ -61,6 +62,8 @@ struct Recovery {
     wire_amount_in: Option<u64>,
     min_amount: u64,
     wire_min_amount: Option<u64>,
+    min_out: u128,
+    wire_min_out: Option<u128>,
     wire_bound_mint: Option<Pubkey>,
     signer: Signer,
     executor_writable: bool,
@@ -93,6 +96,8 @@ impl Recovery {
             wire_amount_in: None,
             min_amount: MIN_AMOUNT,
             wire_min_amount: None,
+            min_out: MIN_OUT,
+            wire_min_out: None,
             wire_bound_mint: None,
             signer: Signer::Funder,
             executor_writable: true,
@@ -127,6 +132,7 @@ impl Recovery {
                 Some(self.nonce)
             },
             self.min_amount,
+            self.min_out,
         )
     }
 
@@ -136,6 +142,7 @@ impl Recovery {
             self.wire_amount_in.unwrap_or(self.amount_in),
             self.wire_nonce.unwrap_or(self.nonce),
             self.wire_min_amount.unwrap_or(self.min_amount),
+            self.wire_min_out.unwrap_or(self.min_out),
             &self.wire_bound_mint.unwrap_or(self.bound_mint),
             &self.wire_terms.unwrap_or(self.committed_terms),
         );
@@ -404,6 +411,14 @@ fn a_different_amount_in_derives_a_different_address() {
 fn a_different_min_amount_derives_a_different_address() {
     let mut recovery = Recovery::spl();
     recovery.wire_min_amount = Some(MIN_AMOUNT + 1);
+    recovery.expect_err(IntentSolverError::InvalidPda);
+}
+
+/// And `min_out`, for the same reason: the refund path measures no delivery.
+#[test]
+fn a_different_min_out_derives_a_different_address() {
+    let mut recovery = Recovery::spl();
+    recovery.wire_min_out = Some(MIN_OUT + 1);
     recovery.expect_err(IntentSolverError::InvalidPda);
 }
 

@@ -35,6 +35,7 @@ struct Scenario {
     token_program: Pubkey,
     amount_in: u64,
     min_amount: u64,
+    min_out: u128,
     input_amount: u64,
     flags: u8,
     nonce: u64,
@@ -45,7 +46,7 @@ struct Scenario {
     order_tweak: Option<Box<dyn Fn(&mut OpenParams)>>,
     /// Mutates the encoded `open` data after Borsh encoding.
     data_tweak: Option<Box<dyn Fn(&mut Vec<u8>)>>,
-    /// Replaces the custody account passed in the outer slot.
+    /// Substitutes the carrier's own custody slot (inner account 6).
     custody_override: Option<Pubkey>,
     /// Replaces the terms the deposit address is derived from, so a test can
     /// mint an intent that promises something the route does not deliver.
@@ -55,6 +56,8 @@ struct Scenario {
     wire_nonce: Option<u64>,
     /// Same, for the perpetual flag.
     wire_flags: Option<u8>,
+    /// Same, for the committed output floor.
+    wire_min_out: Option<u128>,
     /// Extra instruction-data bytes appended after the CPI section.
     data_tail: Vec<u8>,
     /// Appends another CPI block plus its accounts.
@@ -74,6 +77,7 @@ impl Scenario {
             token_program,
             amount_in: AMOUNT_IN,
             min_amount: AMOUNT_IN,
+            min_out: helpers::CAPTURED_OUTPUT_AMOUNT,
             input_amount: AMOUNT_IN,
             flags: 0,
             nonce: 42,
@@ -86,6 +90,7 @@ impl Scenario {
             committed_terms: None,
             wire_nonce: None,
             wire_flags: None,
+            wire_min_out: None,
             data_tail: Vec::new(),
             extra_cpi: None,
             drop_carrier: false,
@@ -122,6 +127,7 @@ impl Scenario {
                 Some(self.nonce)
             },
             self.min_amount,
+            self.min_out,
         )
     }
 
@@ -154,6 +160,11 @@ impl Scenario {
                 &self.token_program,
                 &order_id,
             ));
+            if let Some(substitute) = self.custody_override {
+                // Inner slot 6 is the settler's `order_pda_token_account`, the
+                // account the arm re-derives; the callee id sits at index 0.
+                cpi_accounts[1 + 6] = AccountMeta::new(substitute, false);
+            }
         }
         if let Some((block, metas)) = &self.extra_cpi {
             cpi_blocks.push(block.clone());
@@ -165,6 +176,7 @@ impl Scenario {
             self.amount_in,
             self.wire_nonce.unwrap_or(self.nonce),
             self.min_amount,
+            self.wire_min_out.unwrap_or(self.min_out),
             self.hint_mask,
             &self.hints,
             &cpi_blocks,
@@ -178,7 +190,6 @@ impl Scenario {
             self.funder,
             self.token_program,
             pda_ata,
-            self.custody_override.unwrap_or(custody),
             cpi_accounts,
             data,
         );
@@ -278,6 +289,11 @@ fn the_order_encoder_reproduces_the_captured_bytes() {
         lifi_open_data(&params),
         FIXTURE_OPEN,
         "harness encoder diverged from the order LiFi actually produced"
+    );
+    assert_eq!(
+        helpers::be_u256_u128(helpers::CAPTURED_OUTPUT_AMOUNT)[..],
+        FIXTURE_OPEN[284..316],
+        "the output-floor constant drifted from the captured order"
     );
 }
 
@@ -422,6 +438,16 @@ fn a_different_nonce_derives_a_different_address() {
     scenario.expect_err(IntentSolverError::InvalidPda);
 }
 
+/// The committed output floor is a hash input: presenting a different one on the
+/// wire derives a different address. One below, so the order's own promise still
+/// clears the wire floor and the failure is the derivation, not the policy.
+#[test]
+fn a_different_min_out_derives_a_different_address() {
+    let mut scenario = Scenario::new();
+    scenario.wire_min_out = Some(scenario.min_out - 1);
+    scenario.expect_err(IntentSolverError::InvalidPda);
+}
+
 #[test]
 fn flipping_the_perpetual_flag_derives_a_different_address() {
     let mut scenario = Scenario::new();
@@ -464,6 +490,56 @@ fn refuses_an_order_that_pulls_less_than_the_committed_minimum() {
     let mut scenario = Scenario::new();
     scenario.input_amount = AMOUNT_IN - 1;
     scenario.expect_err(IntentSolverError::BridgeAmountBelowMin);
+}
+
+/// The second leg: the order must promise the depositor at least the committed
+/// destination output. One unit short is refused.
+#[test]
+fn refuses_an_order_that_promises_less_than_the_committed_output() {
+    let mut scenario = Scenario::new();
+    scenario.order_tweak = Some(Box::new(|params| {
+        params.outputs[0].amount = helpers::be_u256_u128(helpers::CAPTURED_OUTPUT_AMOUNT - 1);
+    }));
+    scenario.expect_err(IntentSolverError::BridgeOutputBelowMin);
+}
+
+/// `min_out` is a floor, not an equality: a route that promises more than the
+/// commitment executes, and the surplus is the depositor's.
+#[test]
+fn accepts_an_order_that_over_delivers() {
+    let mut scenario = Scenario::new();
+    scenario.order_tweak = Some(Box::new(|params| {
+        params.outputs[0].amount = helpers::be_u256_u128(helpers::CAPTURED_OUTPUT_AMOUNT + 1);
+    }));
+    let (mollusk, ix, accounts, _, custody) = scenario.build();
+    let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+    let escrow = result
+        .resulting_accounts
+        .iter()
+        .find(|(key, _)| *key == custody)
+        .map(|(_, account)| account)
+        .expect("custody account");
+    assert_eq!(token_amount(&escrow.data), AMOUNT_IN);
+}
+
+/// A committed floor of zero is "no floor", exactly like `min_amount = 0`: the
+/// program refuses nothing that prepare is responsible for at mint.
+#[test]
+fn a_zero_output_floor_is_not_refused() {
+    let mut scenario = Scenario::new();
+    scenario.min_out = 0;
+    let (mollusk, ix, accounts, _, _) = scenario.build();
+    mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+}
+
+/// An output word wider than `u128` is refused rather than truncated.
+#[test]
+fn refuses_an_output_amount_beyond_u128_on_the_wire() {
+    let mut scenario = Scenario::new();
+    scenario.order_tweak = Some(Box::new(|params| {
+        params.outputs[0].amount[15] = 1;
+    }));
+    scenario.expect_err(IntentSolverError::MalformedCarrierData);
 }
 
 #[test]
@@ -544,6 +620,7 @@ fn refuses_a_sponsor_that_is_not_the_executor() {
         scenario.amount_in,
         scenario.nonce,
         scenario.min_amount,
+        scenario.min_out,
         0,
         &[],
         &[cpi_block(12, &[(1, 0b11), (2, 0b10)], &open_data)],
@@ -557,7 +634,6 @@ fn refuses_a_sponsor_that_is_not_the_executor() {
         scenario.funder,
         scenario.token_program,
         pda_ata,
-        custody,
         metas,
         data,
     );
@@ -615,10 +691,11 @@ fn refuses_a_sponsor_that_is_not_the_executor() {
 // Custody
 // ---------------------------------------------------------------------------
 
-/// The custody slot is re-derived from the order, so pointing it at any other
-/// account is refused before a single lamport moves.
+/// Custody is the carrier's own account, re-derived from the order bytes, so
+/// substituting the account at that slot is refused before a single lamport
+/// moves. There is no header slot to point elsewhere.
 #[test]
-fn refuses_a_substituted_custody_slot() {
+fn refuses_a_substituted_custody_account() {
     let mut scenario = Scenario::new();
     scenario.custody_override = Some(Pubkey::new_unique());
     scenario.expect_err(IntentSolverError::CustodyAccountMismatch);

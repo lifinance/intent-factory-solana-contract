@@ -2,43 +2,45 @@
 //!
 //! ```text
 //! execute_bridge (3):
-//!   flags u8 | amount_in u64 | nonce u64 | min_amount u64 | hint_mask u8
+//!   flags u8 | amount_in u64 | nonce u64 | min_amount u64 | min_out u128 | hint_mask u8
 //!            | hints (0..=72 bytes, in bit order) | cpi_count u8 | CPI blocks…
 //!
 //! refund_foreign_bridge (4):
-//!   flags u8 | amount_in u64 | nonce u64 | min_amount u64 | bound_mint [32]
-//!            | terms [72]                                          (129 bytes, fixed)
+//!   flags u8 | amount_in u64 | nonce u64 | min_amount u64 | min_out u128 | bound_mint [32]
+//!            | terms [72]                                          (145 bytes, fixed)
 //! ```
 //!
-//! Both open with the same 25-byte head, read by one [`read_v2_head`] so the two
+//! Both open with the same 41-byte head, read by one [`read_v2_head`] so the two
 //! cannot fork on what a flag byte means.
 //!
 //! `execute_bridge`'s CPI blocks are framed exactly as `execute`'s, so a reader of
 //! one can read the other. Neither v2 encoding carries the salt: variant 3
 //! recomputes it from the carrier's own bytes, and variant 4 from the terms on
-//! the wire (see `commitment`). That is why variant 3's prefix is 27 bytes after
-//! the variant byte where `execute`'s is 41.
+//! the wire (see `commitment`). Variant 3's prefix is 43 bytes after the variant
+//! byte against `execute`'s 41: the 32-byte salt is replaced by an 8-byte nonce
+//! and a 16-byte output floor.
 
 use pinocchio::{error::ProgramError, Address};
 
 use crate::bridge::commitment::{
     Hints, Terms, FLAG_PERPETUAL, HINT_ALL, HINT_CHAIN, HINT_RECIPIENT, HINT_TOKEN,
 };
-use crate::bridge::reader::{read_bytes32, read_u8};
+use crate::bridge::reader::{read_bytes32, read_u128_le, read_u8};
 use crate::constants::MAX_CPI_NB;
 use crate::errors::IntentSolverError;
 use crate::helpers::{read_address, read_u64_le};
 
 /// The fields both v2 instruction encodings open with, in the same order and at
-/// the same offsets: `flags u8 | amount_in u64 | nonce u64 | min_amount u64`.
+/// the same offsets: `flags u8 | amount_in u64 | nonce u64 | min_amount u64 | min_out u128`.
 pub struct V2Head {
     pub flags: u8,
     pub amount_in: u64,
     pub nonce: u64,
     pub min_amount: u64,
+    pub min_out: u128,
 }
 
-/// Reads the 25-byte head shared by `execute_bridge` and `refund_foreign_bridge`.
+/// Reads the 41-byte head shared by `execute_bridge` and `refund_foreign_bridge`.
 ///
 /// Shared rather than copied so the two v2 parsers cannot disagree about what a
 /// flag byte means. `flags` and `nonce` reach the deposit address through the
@@ -54,6 +56,7 @@ pub fn read_v2_head(rest: &[u8], cursor: &mut usize) -> Result<V2Head, ProgramEr
     let amount_in = read_u64_le(rest, cursor)?;
     let nonce = read_u64_le(rest, cursor)?;
     let min_amount = read_u64_le(rest, cursor)?;
+    let min_out = read_u128_le(rest, cursor)?;
 
     // A perpetual intent does not hash its nonce, so a non-zero one would be an
     // unverifiable field on the wire — two encodings for one address. Pin it.
@@ -66,6 +69,7 @@ pub fn read_v2_head(rest: &[u8], cursor: &mut usize) -> Result<V2Head, ProgramEr
         amount_in,
         nonce,
         min_amount,
+        min_out,
     })
 }
 
@@ -75,6 +79,7 @@ pub struct BridgePrefix {
     pub amount_in: u64,
     pub nonce: u64,
     pub min_amount: u64,
+    pub min_out: u128,
     pub hints: Hints,
     pub cpi_count: u8,
 }
@@ -112,6 +117,7 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
         amount_in,
         nonce,
         min_amount,
+        min_out,
     } = read_v2_head(rest, &mut cursor)?;
 
     let mask = read_u8(rest, &mut cursor)?;
@@ -145,6 +151,7 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
             amount_in,
             nonce,
             min_amount,
+            min_out,
             hints,
             cpi_count,
         },
@@ -152,7 +159,7 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
     ))
 }
 
-/// `refund_foreign_bridge`'s instruction data: a fixed 129 bytes after the
+/// `refund_foreign_bridge`'s instruction data: a fixed 145 bytes after the
 /// variant byte, with no hints and no CPI section.
 ///
 /// Where `execute_bridge` recovers the terms from the carrier instruction it is
@@ -164,7 +171,7 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
 /// `InvalidPda` with the funds untouched.
 ///
 /// That argument holds only while these fields feed nothing but the commitment.
-/// Do not reach for `terms`, `amount_in` or `min_amount` anywhere else in the
+/// Do not reach for `terms`, `amount_in`, `min_amount` or `min_out` anywhere else in the
 /// refund path.
 #[derive(Clone, Copy, Debug)]
 pub struct RefundBridgePrefix {
@@ -172,6 +179,7 @@ pub struct RefundBridgePrefix {
     pub amount_in: u64,
     pub nonce: u64,
     pub min_amount: u64,
+    pub min_out: u128,
     /// The intent's bound mint (the System program id for a SOL intent).
     /// Identifies the PDA; independent of the asset being recovered — v1's rule,
     /// unchanged.
@@ -180,7 +188,7 @@ pub struct RefundBridgePrefix {
 }
 
 impl RefundBridgePrefix {
-    pub const LEN: usize = 1 + 8 + 8 + 8 + 32 + Terms::LEN;
+    pub const LEN: usize = 1 + 8 + 8 + 8 + 16 + 32 + Terms::LEN;
 
     pub fn is_perpetual(&self) -> bool {
         self.flags & FLAG_PERPETUAL != 0
@@ -205,6 +213,7 @@ pub fn parse_refund_prefix(rest: &[u8]) -> Result<RefundBridgePrefix, ProgramErr
         amount_in,
         nonce,
         min_amount,
+        min_out,
     } = read_v2_head(rest, &mut cursor)?;
 
     let bound_mint = read_address(rest, &mut cursor)?;
@@ -222,6 +231,7 @@ pub fn parse_refund_prefix(rest: &[u8]) -> Result<RefundBridgePrefix, ProgramErr
         amount_in,
         nonce,
         min_amount,
+        min_out,
         bound_mint,
         terms,
     })
@@ -236,6 +246,7 @@ mod tests {
         amount_in: u64,
         nonce: u64,
         min: u64,
+        min_out: u128,
         hints: &Hints,
         cpi_count: u8,
     ) -> Vec<u8> {
@@ -244,6 +255,7 @@ mod tests {
         v.extend_from_slice(&amount_in.to_le_bytes());
         v.extend_from_slice(&nonce.to_le_bytes());
         v.extend_from_slice(&min.to_le_bytes());
+        v.extend_from_slice(&min_out.to_le_bytes());
         v.push(hints.mask);
         if hints.mask & HINT_CHAIN != 0 {
             v.extend_from_slice(&hints.dest_chain_id.to_le_bytes());
@@ -259,21 +271,30 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_hintless_prefix_and_reports_27_bytes() {
-        let bytes = encode(0, 20_000_000, 42, 19_950_000, &Hints::default(), 2);
+    fn parses_the_hintless_prefix_and_reports_43_bytes() {
+        let bytes = encode(
+            0,
+            20_000_000,
+            42,
+            19_950_000,
+            19_932_910,
+            &Hints::default(),
+            2,
+        );
         let (prefix, cursor) = parse_prefix(&bytes).unwrap();
-        assert_eq!(cursor, 27);
+        assert_eq!(cursor, 43);
         assert_eq!(cursor, bytes.len());
         assert_eq!(prefix.amount_in, 20_000_000);
         assert_eq!(prefix.nonce, 42);
         assert_eq!(prefix.min_amount, 19_950_000);
+        assert_eq!(prefix.min_out, 19_932_910);
         assert_eq!(prefix.cpi_count, 2);
         assert_eq!(prefix.nonce_for_salt(), Some(42));
     }
 
     #[test]
     fn perpetual_omits_the_nonce_from_the_salt() {
-        let bytes = encode(FLAG_PERPETUAL, 1, 0, 0, &Hints::default(), 1);
+        let bytes = encode(FLAG_PERPETUAL, 1, 0, 0, 0, &Hints::default(), 1);
         let (prefix, _) = parse_prefix(&bytes).unwrap();
         assert!(prefix.is_perpetual());
         assert_eq!(prefix.nonce_for_salt(), None);
@@ -281,7 +302,7 @@ mod tests {
 
     #[test]
     fn perpetual_with_a_nonzero_nonce_is_refused() {
-        let bytes = encode(FLAG_PERPETUAL, 1, 7, 0, &Hints::default(), 1);
+        let bytes = encode(FLAG_PERPETUAL, 1, 7, 0, 0, &Hints::default(), 1);
         assert_eq!(
             parse_prefix(&bytes).unwrap_err(),
             IntentSolverError::InvalidBridgeFlags.into()
@@ -290,7 +311,7 @@ mod tests {
 
     #[test]
     fn unknown_flag_and_hint_bits_are_refused() {
-        let flagged = encode(0x02, 1, 0, 0, &Hints::default(), 1);
+        let flagged = encode(0x02, 1, 0, 0, 0, &Hints::default(), 1);
         assert_eq!(
             parse_prefix(&flagged).unwrap_err(),
             IntentSolverError::InvalidBridgeFlags.into()
@@ -299,6 +320,7 @@ mod tests {
         let masked = encode(
             0,
             1,
+            0,
             0,
             0,
             &Hints {
@@ -321,9 +343,9 @@ mod tests {
             recipient: [0x66; 32],
             dest_token: [0x77; 32],
         };
-        let bytes = encode(0, 1, 2, 3, &hints, 1);
+        let bytes = encode(0, 1, 2, 3, 5, &hints, 1);
         let (prefix, cursor) = parse_prefix(&bytes).unwrap();
-        assert_eq!(cursor, 27 + 8 + 32 + 32);
+        assert_eq!(cursor, 43 + 8 + 32 + 32);
         assert_eq!(prefix.hints.dest_chain_id, 8453);
         assert_eq!(prefix.hints.recipient, [0x66; 32]);
         assert_eq!(prefix.hints.dest_token, [0x77; 32]);
@@ -335,23 +357,23 @@ mod tests {
             dest_chain_id: 42161,
             ..Default::default()
         };
-        let bytes = encode(0, 1, 2, 3, &chain_only, 1);
+        let bytes = encode(0, 1, 2, 3, 5, &chain_only, 1);
         let (prefix, cursor) = parse_prefix(&bytes).unwrap();
-        assert_eq!(cursor, 27 + 8);
+        assert_eq!(cursor, 43 + 8);
         assert_eq!(prefix.hints.dest_chain_id, 42161);
     }
 
     #[test]
     fn cpi_count_bounds_match_execute() {
         for count in [0u8, MAX_CPI_NB + 1, 0xFF] {
-            let bytes = encode(0, 1, 0, 0, &Hints::default(), count);
+            let bytes = encode(0, 1, 0, 0, 0, &Hints::default(), count);
             assert_eq!(
                 parse_prefix(&bytes).unwrap_err(),
                 IntentSolverError::InvalidCpiCount.into()
             );
         }
         for count in [1u8, MAX_CPI_NB] {
-            let bytes = encode(0, 1, 0, 0, &Hints::default(), count);
+            let bytes = encode(0, 1, 0, 0, 0, &Hints::default(), count);
             assert_eq!(parse_prefix(&bytes).unwrap().0.cpi_count, count);
         }
     }
@@ -361,6 +383,7 @@ mod tests {
         amount_in: u64,
         nonce: u64,
         min: u64,
+        min_out: u128,
         bound_mint: &[u8; 32],
         terms: &Terms,
     ) -> Vec<u8> {
@@ -369,6 +392,7 @@ mod tests {
         v.extend_from_slice(&amount_in.to_le_bytes());
         v.extend_from_slice(&nonce.to_le_bytes());
         v.extend_from_slice(&min.to_le_bytes());
+        v.extend_from_slice(&min_out.to_le_bytes());
         v.extend_from_slice(bound_mint);
         v.extend_from_slice(&terms.encode());
         v
@@ -383,15 +407,24 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_129_byte_refund_prefix() {
-        let bytes = refund_encode(0, 20_000_000, 42, 19_950_000, &[0x22; 32], &sample_terms());
+    fn parses_the_145_byte_refund_prefix() {
+        let bytes = refund_encode(
+            0,
+            20_000_000,
+            42,
+            19_950_000,
+            19_932_910,
+            &[0x22; 32],
+            &sample_terms(),
+        );
         assert_eq!(bytes.len(), RefundBridgePrefix::LEN);
-        assert_eq!(RefundBridgePrefix::LEN, 129);
+        assert_eq!(RefundBridgePrefix::LEN, 145);
 
         let prefix = parse_refund_prefix(&bytes).unwrap();
         assert_eq!(prefix.amount_in, 20_000_000);
         assert_eq!(prefix.nonce, 42);
         assert_eq!(prefix.min_amount, 19_950_000);
+        assert_eq!(prefix.min_out, 19_932_910);
         assert_eq!(prefix.bound_mint.as_array(), &[0x22; 32]);
         assert_eq!(prefix.terms, sample_terms());
         assert_eq!(prefix.nonce_for_salt(), Some(42));
@@ -399,7 +432,7 @@ mod tests {
 
     #[test]
     fn refund_prefix_perpetual_omits_the_nonce() {
-        let bytes = refund_encode(FLAG_PERPETUAL, 1, 0, 0, &[0x22; 32], &sample_terms());
+        let bytes = refund_encode(FLAG_PERPETUAL, 1, 0, 0, 0, &[0x22; 32], &sample_terms());
         let prefix = parse_refund_prefix(&bytes).unwrap();
         assert!(prefix.is_perpetual());
         assert_eq!(prefix.nonce_for_salt(), None);
@@ -407,19 +440,20 @@ mod tests {
 
     #[test]
     fn refund_prefix_refuses_bad_flags_and_trailing_bytes() {
-        let flagged = refund_encode(0x02, 1, 0, 0, &[0x22; 32], &sample_terms());
+        let flagged = refund_encode(0x02, 1, 0, 0, 0, &[0x22; 32], &sample_terms());
         assert_eq!(
             parse_refund_prefix(&flagged).unwrap_err(),
             IntentSolverError::InvalidBridgeFlags.into()
         );
 
-        let perpetual_nonce = refund_encode(FLAG_PERPETUAL, 1, 7, 0, &[0x22; 32], &sample_terms());
+        let perpetual_nonce =
+            refund_encode(FLAG_PERPETUAL, 1, 7, 0, 0, &[0x22; 32], &sample_terms());
         assert_eq!(
             parse_refund_prefix(&perpetual_nonce).unwrap_err(),
             IntentSolverError::InvalidBridgeFlags.into()
         );
 
-        let mut trailing = refund_encode(0, 1, 2, 3, &[0x22; 32], &sample_terms());
+        let mut trailing = refund_encode(0, 1, 2, 3, 5, &[0x22; 32], &sample_terms());
         trailing.push(0);
         assert_eq!(
             parse_refund_prefix(&trailing).unwrap_err(),
@@ -429,7 +463,7 @@ mod tests {
 
     #[test]
     fn refund_prefix_refuses_every_truncation() {
-        let full = refund_encode(0, 1, 2, 3, &[0x22; 32], &sample_terms());
+        let full = refund_encode(0, 1, 2, 3, 5, &[0x22; 32], &sample_terms());
         for width in 0..full.len() {
             assert!(parse_refund_prefix(&full[..width]).is_err());
         }
@@ -442,8 +476,8 @@ mod tests {
     fn both_v2_parsers_agree_on_the_head() {
         for flags in 0u8..=u8::MAX {
             for nonce in [0u64, 1] {
-                let execute = encode(flags, 1, nonce, 3, &Hints::default(), 1);
-                let refund = refund_encode(flags, 1, nonce, 3, &[0x22; 32], &sample_terms());
+                let execute = encode(flags, 1, nonce, 3, 5, &Hints::default(), 1);
+                let refund = refund_encode(flags, 1, nonce, 3, 5, &[0x22; 32], &sample_terms());
                 assert_eq!(
                     parse_prefix(&execute).is_ok(),
                     parse_refund_prefix(&refund).is_ok(),
@@ -460,6 +494,7 @@ mod tests {
             1,
             2,
             3,
+            5,
             &Hints {
                 mask: HINT_ALL,
                 ..Default::default()

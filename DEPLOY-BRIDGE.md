@@ -62,6 +62,29 @@ The v1 program deliberately moved its authority off that key for exactly this
 reason. Either accept the exposure for a program that only ever holds in-flight
 cross-chain deposits, or run the handover in the authority section below.
 
+## Pending upgrade — `min_out` and the custody slot (2026-09-21)
+
+The bytes deployed above read a **27-byte** `execute_bridge` prefix and a **129-byte**
+`refund_foreign_bridge` payload, with custody in a header slot. The current source (EXBE-599
+addendum) extends the preimage with a committed destination-output floor `min_out:u128` — 43-byte
+prefix, 145-byte refund payload, 197-byte preimage — and drops the custody header slot in favour of
+the carrier CPI's own account. **The two encodings are wire-incompatible:** sent to the deployed
+program, the first byte of `min_out` would be read as `hint_mask`. Nothing may send the new encoding
+to `2djkix1y…` until it is upgraded, and no SDK exists yet that could.
+
+| | |
+|---|---|
+| Bridge-only build | 116,568 bytes, sha256 `b6f54b0c2acab84cfca7cbdc37f5a1e4c30a69d48e06501abb6295b62b3deaff` |
+| Full build | 142,904 bytes, sha256 `42e0b250a0adb19179c69f60efdb685b579ce039fc518b6f6fd9271a56ae31d0` |
+| Tests | 216 green on the full build; 32/32 `execute_bridge` and 30/31 `refund_foreign_bridge` against the bridge-only ELF (the one divergence is the documented variant-2 cross-version test) |
+| Wrapped sponsored route | 1,124 B, 108 B of headroom (`measure-wrap.mjs`) |
+| Extend needed | ProgramData is exact-fit at 115,208 B → `solana program extend 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ 1360` |
+
+The upgrade is `solana program deploy target/deploy-bridge/intent_factory.so --program-id
+2djkix1y… --upgrade-authority <authority>` after the extend. The authority is still the deploying
+key `FWBFaryt…`, which holds SOL, so the extend's signer-pays rule (see `DEPLOY.md`, upgrade path)
+is not a blocker here. Re-measure sizes and sha256s at upgrade time rather than reusing this table.
+
 ## Facts for this deployment
 
 | | |

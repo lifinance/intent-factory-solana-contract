@@ -41,7 +41,7 @@ pub fn execute_bridge(
     // ---- 1. Parse instruction data (bridge prefix; CPI blob follows) --------------------
     let (prefix, cpi_start) = parse_prefix(rest)?;
 
-    // ---- 2. Account list (executor, pda, funder, from_program, [pda_ata], custody, CPIs) -
+    // ---- 2. Account list (executor, pda, funder, from_program, [pda_ata], CPIs) ----------
     let mut idx = 0usize;
     let executor = accounts
         .get(idx)
@@ -81,16 +81,6 @@ pub fn execute_bridge(
             return Err(IntentSolverError::WrongTokenProgram.into());
         };
 
-    // ---- 3b. Custody slot: the single transfer-check destination -------------------------
-    // A v2 intent commits to exactly one destination, so there is no arity to
-    // validate and no duplicate pair to check. Which account belongs here is not
-    // taken on the caller's word — step 7 re-derives it from the carrier bytes.
-    let custody_slot = idx;
-    let custody = accounts
-        .get(custody_slot)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
-
     // ---- 4. Scan the CPI section and locate the carrier ----------------------------------
     // Nothing is invoked yet: the carrier's bytes decide the deposit address, so
     // they must be read — and every framing, callee and consumption rule
@@ -121,6 +111,7 @@ pub fn execute_bridge(
         mint: &mint_pubkey,
         from_program: from_program.address(),
         min_amount: prefix.min_amount,
+        min_out: prefix.min_out,
         now: Clock::get()?.unix_timestamp,
     };
     carrier.policy(&ctx, carrier_accounts)?;
@@ -140,6 +131,7 @@ pub fn execute_bridge(
         prefix.nonce_for_salt(),
         executor.address(),
         prefix.min_amount,
+        prefix.min_out,
     )?;
 
     if pda.address() != &intent.address {
@@ -157,8 +149,16 @@ pub fn execute_bridge(
     ];
     let pda_signers = [Signer::from(&pda_seed_arr)];
 
-    // ---- 7. Custody: the slot must be the account the route actually credits -------------
-    if custody.address() != &carrier.custody_account(&ctx, carrier_accounts)? {
+    // ---- 7. Custody: the carrier's own account, re-derived from its bytes ----------------
+    // No header slot carries custody. The arm names the inner slot the carrier
+    // credits and proves the account there is the one its bytes derive, so the
+    // instruction snapshots that account directly — one fewer index on the wire
+    // and nothing the caller can point elsewhere.
+    let (custody_slot, expected_custody) = carrier.custody_account(&ctx, carrier_accounts)?;
+    let custody = carrier_accounts
+        .get(custody_slot)
+        .ok_or(IntentSolverError::CarrierAccountMismatch)?;
+    if custody.address() != &expected_custody {
         return Err(IntentSolverError::CustodyAccountMismatch.into());
     }
 

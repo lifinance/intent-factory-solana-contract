@@ -25,8 +25,8 @@ use pinocchio::{error::ProgramError, AccountView, Address};
 
 use crate::bridge::commitment::PartialTerms;
 use crate::bridge::reader::{
-    assert_consumed, read_bytes32, read_len_prefixed, read_u128_le, read_u256_be_as_u64,
-    read_u32_le,
+    assert_consumed, read_bytes32, read_len_prefixed, read_u128_le, read_u256_be_as_u128,
+    read_u256_be_as_u64, read_u32_le,
 };
 use crate::bridge::{Arm, BindCtx};
 use crate::errors::IntentSolverError;
@@ -73,6 +73,7 @@ pub struct OpenOrder {
     pub input_amount: u64,
     pub dest_chain_id: u64,
     pub dest_token: [u8; 32],
+    pub output_amount: u128,
     pub recipient: [u8; 32],
     pub order_id: [u8; 32],
 }
@@ -128,7 +129,7 @@ impl Arm for LifiIntents {
         let _settler = read_bytes32(inner_data, &mut cursor)?;
         let dest_chain_id = read_u256_be_as_u64(inner_data, &mut cursor)?;
         let dest_token = read_bytes32(inner_data, &mut cursor)?;
-        let _output_amount = read_bytes32(inner_data, &mut cursor)?;
+        let output_amount = read_u256_be_as_u128(inner_data, &mut cursor)?;
         let recipient = read_bytes32(inner_data, &mut cursor)?;
 
         let callback_data = read_len_prefixed(inner_data, &mut cursor)?;
@@ -150,6 +151,7 @@ impl Arm for LifiIntents {
             input_amount,
             dest_chain_id,
             dest_token,
+            output_amount,
             recipient,
             order_id: order_id(inner_data)?,
         })
@@ -185,6 +187,12 @@ impl Arm for LifiIntents {
         // The carrier must receive at least what the intent committed to.
         if order.input_amount < ctx.min_amount {
             return Err(IntentSolverError::BridgeAmountBelowMin.into());
+        }
+        // ...and must promise the depositor at least the committed destination
+        // output. Together the two floors bind both legs: what the carrier takes
+        // here and what it owes there.
+        if order.output_amount < ctx.min_out {
+            return Err(IntentSolverError::BridgeOutputBelowMin.into());
         }
 
         // An order whose fill window has closed can only ever be refunded, so
@@ -233,11 +241,14 @@ impl Arm for LifiIntents {
     /// trusting the account the caller placed in the CPI — is what makes "the
     /// funds went to this carrier's escrow for this exact order" a fact the
     /// program establishes on its own.
+    ///
+    /// Returns the inner slot the instruction snapshots, so no header account
+    /// carries what the carrier's own account list already does.
     fn custody_account(
         order: &OpenOrder,
         ctx: &BindCtx,
         inner_accounts: &[AccountView],
-    ) -> Result<Address, ProgramError> {
+    ) -> Result<(usize, Address), ProgramError> {
         let (order_context, _bump) =
             Address::derive_program_address(&[ORDER_CONTEXT_SEED, &order.order_id], &PROGRAM_ID)
                 .ok_or(IntentSolverError::CustodyAccountMismatch)?;
@@ -251,7 +262,7 @@ impl Arm for LifiIntents {
             return Err(IntentSolverError::CustodyAccountMismatch.into());
         }
 
-        Ok(custody)
+        Ok((acc::CUSTODY, custody))
     }
 }
 
@@ -288,6 +299,7 @@ mod tests {
 
         assert_eq!(order.origin_chain_id, SOLANA_ORIGIN_CHAIN_ID);
         assert_eq!(order.input_amount, 19_950_000);
+        assert_eq!(order.output_amount, 19_932_910);
         assert_eq!(order.dest_chain_id, 8453);
         assert_eq!(order.expires, 1_789_755_579);
         assert_eq!(order.fill_deadline, 1_789_589_979);
@@ -373,6 +385,17 @@ mod tests {
         let mut data = fixture_open();
         // outputs[0] starts at 156; chain_id is the third 32-byte word.
         data[156 + 64] = 1;
+        assert_eq!(
+            LifiIntents::decode(&data).unwrap_err(),
+            IntentSolverError::MalformedCarrierData.into()
+        );
+    }
+
+    #[test]
+    fn refuses_an_output_amount_beyond_u128() {
+        let mut data = fixture_open();
+        // outputs[0] starts at 156; amount is the fifth 32-byte word, at 284.
+        data[284 + 15] = 1;
         assert_eq!(
             LifiIntents::decode(&data).unwrap_err(),
             IntentSolverError::MalformedCarrierData.into()

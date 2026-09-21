@@ -88,6 +88,24 @@ pub fn read_u256_be_as_u64(rest: &[u8], cursor: &mut usize) -> Result<u64, Progr
     Ok(u64::from_be_bytes(tail))
 }
 
+/// Reads a big-endian `u256` that must fit in a `u128`.
+///
+/// The carrier's promised output amount is a 32-byte big-endian word in raw
+/// destination-token units, which can exceed `u64` for 18-decimal tokens. The
+/// committed floor is a `u128`, so the word must fit one; refusing a larger value
+/// rather than truncating it keeps `outputs[0].amount >= min_out` a comparison
+/// between two numbers that mean the same thing.
+pub fn read_u256_be_as_u128(rest: &[u8], cursor: &mut usize) -> Result<u128, ProgramError> {
+    let word = read_bytes32(rest, cursor)?;
+    let (high, low) = word.split_at(16);
+    if high.iter().any(|byte| *byte != 0) {
+        return Err(IntentSolverError::MalformedCarrierData.into());
+    }
+    let mut tail = [0u8; 16];
+    tail.copy_from_slice(low);
+    Ok(u128::from_be_bytes(tail))
+}
+
 /// Refuses any byte the caller has not consumed. Carrier payloads are
 /// fixed-shape, so a trailing byte means the decoder and the payload disagree.
 pub fn assert_consumed(cursor: usize, len: usize) -> Result<(), ProgramError> {
@@ -151,6 +169,32 @@ mod tests {
         overflow[23] = 1;
         let mut cursor = 0usize;
         assert!(read_u256_be_as_u64(&overflow, &mut cursor).is_err());
+    }
+
+    #[test]
+    fn u256_be_fits_u128_or_refuses() {
+        let mut word = [0u8; 32];
+        word[16..].copy_from_slice(&7u128.to_be_bytes());
+        let mut cursor = 0usize;
+        assert_eq!(read_u256_be_as_u128(&word, &mut cursor).unwrap(), 7);
+
+        // The split is at exactly 16 bytes: the top bit of the low half is a
+        // valid u128, the bottom bit of the high half is not.
+        let mut top_of_low = [0u8; 32];
+        top_of_low[16] = 1;
+        let mut cursor = 0usize;
+        assert_eq!(
+            read_u256_be_as_u128(&top_of_low, &mut cursor).unwrap(),
+            1u128 << 120
+        );
+
+        let mut overflow = [0u8; 32];
+        overflow[15] = 1;
+        let mut cursor = 0usize;
+        assert_eq!(
+            read_u256_be_as_u128(&overflow, &mut cursor).unwrap_err(),
+            IntentSolverError::MalformedCarrierData.into()
+        );
     }
 
     #[test]

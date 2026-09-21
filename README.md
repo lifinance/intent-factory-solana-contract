@@ -344,6 +344,9 @@ Two independent assertions:
 - **Custody (what happened).** The account the carrier credits is re-derived from the same bytes, and
   the balance-delta machinery from `execute` asserts the funds landed there, in exactly the amount
   the carrier instruction declared.
+- **Floors (how much).** `min_amount` bounds what the carrier takes here; `min_out` bounds what it
+  promises to deliver there. Both are committed in the hash and compared by inequality against the
+  carrier's own instruction.
 
 ### Commitment (v2)
 
@@ -351,7 +354,7 @@ Two independent assertions:
 terms = dest_chain_id(LE, 8) ‖ recipient(32) ‖ dest_token(32)                    // 72 bytes
 salt  = sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE, 8)])                    // nonce omitted when perpetual
 hash  = sha256("isv2" ‖ funder ‖ mint ‖ amount_in(LE) ‖ salt ‖ executor
-               ‖ 0x01 ‖ CUSTODY_SLOT ‖ min_amount(LE))                           // 181 bytes
+               ‖ 0x01 ‖ CUSTODY_SLOT ‖ min_amount(LE) ‖ min_out(LE, 16))          // 197 bytes
 PDA   = find_program_address([INTENT_PDA_SEED, hash], program_id)
 ```
 
@@ -364,10 +367,17 @@ deposit address carrier-specific, which would pin a bundle to one carrier at min
 Non-Solana addresses are right-aligned in their 32-byte word (an EVM address is 12 zero bytes then 20
 significant ones).
 
+The two floors are hash fields, not salt fields, on purpose. The salt is rebuilt from the carrier's
+decoded values, so it can only express equality; a floor is an inequality. `min_amount` (the least the
+carrier must take on this chain) and `min_out` (the least it must promise to deliver, in raw units of
+`dest_token` on `dest_chain_id`, a u128 because 18-decimal destination amounts exceed u64) travel in
+instruction data, enter the hash from there, and the arm compares the carrier's own words against
+them. A route that promises more than `min_out` executes; the surplus is the depositor's.
+
 ### Instruction data
 
 ```text
-flags u8 | amount_in u64 | nonce u64 | min_amount u64 | hint_mask u8
+flags u8 | amount_in u64 | nonce u64 | min_amount u64 | min_out u128 | hint_mask u8
          | hints (0..=72 bytes, in bit order) | cpi_count u8 | CPI blocks…
 ```
 
@@ -378,7 +388,8 @@ flags u8 | amount_in u64 | nonce u64 | min_amount u64 | hint_mask u8
   `HintNotAllowed`, so a caller can never substitute its own value for one present in the bytes.
 - The CPI blocks are framed exactly as `execute`'s.
 
-Fixed prefix after the variant byte: **27 bytes** (41 for `execute`, which carries a 32-byte salt).
+Fixed prefix after the variant byte: **43 bytes** (41 for `execute`: its 32-byte salt is replaced by
+an 8-byte nonce and a 16-byte output floor).
 
 ### Accounts
 
@@ -388,16 +399,20 @@ Fixed prefix after the variant byte: **27 bytes** (41 for `execute`, which carri
 2 funder          readonly   hashed as the depositor identity
 3 from_program    readonly   System / SPL Token / Token-2022
 4 pda_ata         writable   SPL source only
-5 custody         writable   the carrier's escrow — re-derived, not trusted
-6.. CPI slices               each: callee program id, then its accounts
+5.. CPI slices               each: callee program id, then its accounts
 ```
+
+Custody has no header slot. It is the carrier's own account inside its CPI slice (lifiIntents: inner
+account 6), which the arm re-derives from the carrier bytes and the program snapshots directly — one
+fewer account index on the wire, and nothing for a caller to point elsewhere.
 
 ### Flow
 
 Ordered so every refusal happens before value moves: parse prefix → account header → source path →
-custody slot → **scan the whole CPI section without invoking** (framing, self-CPI, denylist, exact
+**scan the whole CPI section without invoking** (framing, self-CPI, denylist, exact
 consumption, exactly one registered carrier) → decode the carrier instruction → bind it (`policy`) →
-resolve terms → recompute salt and hash → verify PDA → verify custody account → pre-snapshot →
+resolve terms → recompute salt and hash → verify PDA → locate and verify the custody account in the
+carrier slice → pre-snapshot →
 invoke every CPI → sweep (native source) → drain and delta checks, plus `delta == declared amount` →
 close the source ATA.
 
@@ -421,10 +436,11 @@ every term comes from the bytes and no external evidence is needed. Custody is
 
 Checked: `user == pda`, `input.token == mint`, `origin_chain_id == 1151111081099710`,
 `outputs.len == 1`, empty `callback_data`, `input.amount >= min_amount`,
-`now < fill_deadline <= expires`, and the sponsor / user / source-ATA / mint / token-program account
-slots. Deliberately **not** checked: `input_oracle`, `outputs[0].oracle`, `outputs[0].settler` — the
-carrier's own plumbing, enforced by the settler, and excluded from the commitment for the reason
-above.
+`outputs[0].amount >= min_out` (a u256 word that must fit u128), `now < fill_deadline <= expires`, and the sponsor / user / source-ATA / mint / token-program account
+slots. **Not yet** checked on-chain: `input_oracle`, `outputs[0].oracle`, `outputs[0].settler` and the
+shape of `context`. They are kept out of the *commitment* for the reason above, but the settler does
+not validate them either — it only checks them for consistency with the attestation — so they must be
+pinned as arm constants. The solver pins them off-chain today; the on-chain pins are EXBE-607.
 
 Layout verified byte-for-byte against a live mainnet `open` (slot 447542629) and a live sponsored
 PDA-source route; both captures are committed under `tests/fixtures/` (see its README). The
@@ -433,7 +449,7 @@ tests rather than a funded bundle. `scripts/dump-settler.sh` re-checks the deplo
 committed fixture — the settler is upgradeable.
 
 Measured on the captured route: **113,164 CU** for the whole wrapped execution (the bare `open` costs
-51,609 CU on mainnet), and a 1,109-byte v0 transaction with no lookup table.
+51,609 CU on mainnet, measured before `min_out`), and a 1,124-byte v0 transaction with no lookup table.
 
 ### CPI safety
 
@@ -473,8 +489,8 @@ amount and no destination, it only addresses the vault. Wrong values derive a di
 travelling in data: the caller supplies a preimage field and is checked **by derivation, not by
 comparison**.
 
-That argument holds only while those fields feed nothing but the commitment. `amount_in` and
-`min_amount` in particular are never enforced here — there is no delivery to measure them against. The
+That argument holds only while those fields feed nothing but the commitment. `amount_in`,
+`min_amount` and `min_out` in particular are never enforced here — there is no delivery to measure them against. The
 `funds_are_untouched_when_the_terms_are_wrong` test pins it.
 
 ### Authorization
@@ -485,7 +501,7 @@ only ever land at the hash-bound `funder` (SOL sweep) or its canonical ATA (SPL)
 
 ### `refund_foreign_bridge` instruction data layout
 
-Fixed at 129 bytes after the variant byte; parsed exact-length.
+Fixed at 145 bytes after the variant byte; parsed exact-length.
 
 | Offset | Size | Field |
 | --- | --- | --- |
@@ -493,12 +509,13 @@ Fixed at 129 bytes after the variant byte; parsed exact-length.
 | 1 | 8 | `amount_in` u64 LE — commitment input only |
 | 9 | 8 | `nonce` u64 LE (must be `0` when perpetual) |
 | 17 | 8 | `min_amount` u64 LE — commitment input only |
-| 25 | 32 | `bound_mint` |
-| 57 | 8 | `terms.dest_chain_id` u64 LE |
-| 65 | 32 | `terms.recipient` |
-| 97 | 32 | `terms.dest_token` |
+| 25 | 16 | `min_out` u128 LE — commitment input only |
+| 41 | 32 | `bound_mint` |
+| 73 | 8 | `terms.dest_chain_id` u64 LE |
+| 81 | 32 | `terms.recipient` |
+| 113 | 32 | `terms.dest_token` |
 
-Bytes `0..25` are byte-identical to `execute_bridge`'s head, and both parsers read it through one
+Bytes `0..41` are byte-identical to `execute_bridge`'s head, and both parsers read it through one
 `read_v2_head`, so the two can never disagree about what a flag byte means.
 
 ### `refund_foreign_bridge` accounts
@@ -524,7 +541,7 @@ otherwise); the payer is preferred in that order.
 
 Numbered to match `refund_foreign`, whose blocks 2, 3 and 5 this reuses verbatim:
 
-1. Parse the fixed 129-byte payload.
+1. Parse the fixed 145-byte payload.
 2. Account header; require `funder` or `executor` to sign.
 3. Resolve the source path and read the **recovered** mint off the source ATA (independent of
    `bound_mint`).
@@ -577,8 +594,9 @@ Custom errors (`ProgramError::Custom(N)`):
 | `29` | `BridgeAmountBelowMin`         | `execute_bridge`: carrier receives less than the committed minimum        |
 | `30` | `BridgeDeadlineExpired`        | `execute_bridge`: the carrier's fill deadline has passed                  |
 | `31` | `BridgeDeadlineOrder`          | `execute_bridge`: fill deadline is after expiry                           |
-| `32` | `CustodyAccountMismatch`       | `execute_bridge`: custody slot is not the account derived from the route  |
+| `32` | `CustodyAccountMismatch`       | `execute_bridge`: the carrier's custody account is not the one derived from the route |
 | `33` | `CustodyDeltaMismatch`         | `execute_bridge`: custody received a different amount than declared       |
+| `34` | `BridgeOutputBelowMin`         | `execute_bridge`: the carrier promises less destination output than the committed minimum |
 
 Non-custom Solana errors used:
 
