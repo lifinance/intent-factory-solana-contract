@@ -6,6 +6,19 @@ edition = "2021"
 [lib]
 crate-type = ["cdylib", "lib"]
 
+# The v1 (same-chain) instruction set: variants 0 execute / 1 refund /
+# 2 refund_foreign. On by default, so `cargo test` and the audited build are
+# unchanged. Turn it off to produce the bridge-only program, which exposes only
+# variants 3 and 4:
+#
+#   cargo build-sbf -- --no-default-features
+#
+# The v1 sources are not edited or deleted by this switch — they are simply not
+# compiled in, so the audited files stay byte-for-byte identical either way.
+[features]
+default = ["v1"]
+v1 = []
+
 # Release builds (cargo build-sbf) silently wrap on integer overflow by default;
 # force overflow to abort the transaction instead.
 [profile.release]

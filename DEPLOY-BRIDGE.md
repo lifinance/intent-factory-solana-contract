@@ -1,0 +1,220 @@
+# Deploy runbook — bridge-only program (variants 3 and 4)
+
+A **second, separate** mainnet program carrying only the cross-chain instructions:
+`execute_bridge` (variant 3) and `refund_foreign_bridge` (variant 4). The v1
+same-chain program `CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz` is not touched
+by this deployment — see [`DEPLOY.md`](./DEPLOY.md) for that one.
+
+## Why a separate program rather than an upgrade
+
+Upgrading the existing program would replace an audited binary with one carrying
+unaudited code. A separate address avoids that entirely:
+
+* The audited program keeps serving same-chain intents at its audited bytes, and
+  its `Last Deployed In Slot` stays at the original deploy.
+* The unaudited cross-chain code lives at its own address, where no v1 intent can
+  reach it and no same-chain deposit is ever at risk from a bridge-side bug.
+* Isolation is enforced twice over: the `isv1` and `isv2` preimage domains cannot
+  produce each other's addresses, **and** this build does not compile the v1
+  entry points at all, so a v1 instruction sent here is refused as an unknown
+  variant before any account is read.
+
+The cost is a second program id to configure and a second rent balance.
+
+## Deployment record
+
+Deployed to mainnet in slot `449053071`, verified 2026-09-21.
+
+| | |
+|---|---|
+| Program id | `2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ` |
+| ProgramData address | `8yMzngrKVSguTftHipRhuJNMFGPdToQLXaXyb8AXkVM4` |
+| Deploy signature | `2MWf4AZHkUjbn2LCNuDZ31YEiDFMCnRHvRp2YzKJkWSBygv7XPUVt3sPyodrMxu2cCV2PYV4BtgU3T73mNExRqMx` (finalized) |
+| Authority at deploy | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy` — see the authority note below |
+| Data length | 115,208 bytes (exact fit) |
+| On-chain sha256 | `f96d0238…b0d7`, byte-identical to the local artifact |
+| Source commit | `05d271c` plus the staged `v1` feature gate, branch `feat/exbe-599-execute-bridge` |
+| Held in ProgramData | 0.58613548 SOL, recoverable via close |
+| Actual cost | 0.587604970 SOL (payer 1.003603227 → 0.415998257) |
+| Buffers left open | none |
+
+**The v1 program was not touched.** `CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz` still
+reports `Last Deployed In Slot: 440095082`, 107,408 bytes, authority
+`6kSVPt33…`, balance 0.74876376 SOL, and its dumped bytes still hash
+`62fc710f…1320f` — the audited build, verified again after this deployment.
+
+The deploy needed two attempts: the first stalled on repeated blockhash expiry
+against the public `api.mainnet-beta.solana.com` endpoint. Nothing was lost — the
+partially written buffer persisted with its full rent, and resuming with
+`--buffer` against a paid RPC completed it. Use a paid endpoint from the start.
+
+**Dispatch is not separately re-tested on chain.** The deployed bytes are
+byte-identical to the artifact that was run against the full Mollusk suite under
+`SBF_OUT_DIR=target/deploy-bridge`: all 27 `execute_bridge` tests pass, the v1
+happy paths no longer succeed, and `refund_foreign_bridge` shows only the one
+documented divergence. Byte equality carries that result to mainnet.
+
+### Authority note — open decision
+
+The upgrade authority is `FWBFaryt…`, the fleet executor, whose secret sits in
+`services/solver/.env`. Anyone with that file can upgrade or close this program.
+The v1 program deliberately moved its authority off that key for exactly this
+reason. Either accept the exposure for a program that only ever holds in-flight
+cross-chain deposits, or run the handover in the authority section below.
+
+## Facts for this deployment
+
+| | |
+|---|---|
+| Program id | `2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ` |
+| Program keypair | `deploy-keys/intent_factory-bridge-keypair.json` (gitignored) |
+| Deployer / fee payer | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy` (`~/.config/solana/id.json`) |
+| Artifact | `target/deploy-bridge/intent_factory.so` |
+| Size | 115,208 bytes (exact fit) |
+| sha256 | `f96d0238267268cd8b8ec15cf6f1a4aaacc04e31cd3cf804e921d1fadc27b0d7` |
+| ProgramData rent | 0.58613548 SOL at the current 5080 lamports/byte |
+| Estimated total | ~0.588 SOL including fees |
+
+The address was confirmed unoccupied on mainnet on 2026-09-21. **Back the program
+keypair up offline before deploying** — it is the only thing that can ever
+re-occupy this address if the program is closed.
+
+### Upgrade authority — decide before running
+
+Deploying without `--upgrade-authority` makes the **fee payer** the authority. For
+`FWBFaryt…` that reinstates exactly the exposure the v1 program's authority
+transfer was made to remove: its secret sits in `services/solver/.env`, so anyone
+with that file could upgrade or close this program.
+
+Either accept that for a program that holds only in-flight cross-chain deposits,
+or hand the authority to the dedicated key immediately after deploying:
+
+```bash
+solana program set-upgrade-authority 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ \
+  --new-upgrade-authority 6kSVPt33de1WyPWsUvKrQirYVpHdTQDAQYkShuUboijB \
+  -u mainnet-beta
+```
+
+The checked form requires the incoming key to sign, which needs it restored from
+1Password — but it needs no SOL of its own, since `FWBFaryt…` pays.
+
+## Build
+
+The v1 instruction set is a default-on cargo feature. Turning it off compiles the
+bridge-only program; **no source file is edited or deleted**, so the audited files
+stay byte-for-byte identical in both configurations.
+
+```bash
+cargo build-sbf -- --no-default-features
+mkdir -p target/deploy-bridge
+mv target/deploy/intent_factory.so target/deploy-bridge/intent_factory.so
+shasum -a 256 target/deploy-bridge/intent_factory.so
+```
+
+**Both configurations write the same path**, `target/deploy/intent_factory.so`.
+That is the one way to deploy the wrong binary, so move the artifact aside as
+above and verify the sha256 against the table before every deploy.
+
+Restore the full build with a plain `cargo build-sbf`; it returns to 141,544
+bytes, sha256 `9180ab0d…`.
+
+## Verify v1 is really absent
+
+Run the suites against the bridge-only ELF rather than trusting the feature flag:
+
+```bash
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 27 pass
+SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 29 pass, 1 known
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute                 # must FAIL
+```
+
+Measured 2026-09-21: every `execute_bridge` test passes, the v1 happy paths stop
+succeeding, and `refund_foreign_bridge` has exactly one expected divergence —
+`a_v2_intent_is_not_reachable_by_variant_2` asserts `InvalidPda` but now gets
+`InvalidInstructionData`, because variant 2 no longer exists. The property it
+guards holds more strongly here, not less. The test is written for the full
+build, where the whole suite is 208 green, and is deliberately left alone.
+
+## Pre-flight
+
+```bash
+solana address                       # FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy
+solana balance -u mainnet-beta       # needs ~0.59 SOL
+shasum -a 256 target/deploy-bridge/intent_factory.so
+solana account SysvarRent111111111111111111111111111111111 -u mainnet-beta --output json
+```
+
+Re-read the rent sysvar: the cost table above assumes 5080 lamports/byte with an
+exemption threshold of 1.0. At the older 6960 rate the rent would be 0.80305176
+SOL, which still fits the balance but leaves far less headroom.
+
+## Deploy
+
+No `--final`, and no `--max-len`: the CLI then sizes ProgramData to exactly the
+program length, which is the intended exact-fit sizing.
+
+```bash
+solana program deploy target/deploy-bridge/intent_factory.so \
+  --program-id deploy-keys/intent_factory-bridge-keypair.json \
+  -u mainnet-beta \
+  --with-compute-unit-price 50000 \
+  --use-rpc \
+  --max-sign-attempts 30
+```
+
+If it stops partway nothing is deployed and no lamports are lost; resume onto the
+same buffer rather than restarting:
+
+```bash
+solana program show --buffers -u mainnet-beta
+solana program deploy target/deploy-bridge/intent_factory.so \
+  --program-id deploy-keys/intent_factory-bridge-keypair.json \
+  --buffer <BUFFER_ADDRESS> -u mainnet-beta --use-rpc
+```
+
+## Verify
+
+```bash
+solana program show 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ -u mainnet-beta
+solana program dump 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ /tmp/onchain.so -u mainnet-beta
+shasum -a 256 /tmp/onchain.so
+```
+
+`Data Length` must read 115208, the sha256 must match the table, and `Authority`
+must not read `none` — if it does, the rent is unrecoverable and the deploy has
+to be redone at a new address.
+
+Rehearsed on a local validator 2026-09-21: exact-fit at 115,208 bytes, authority
+retained, dumped bytes byte-identical to the local artifact.
+
+## Before the program is usable
+
+The v2 deposit address depends on this program id twice over — it is the PDA's
+own program, and the custody slot inside the `isv2` hash preimage. So every
+cross-chain deposit address is specific to this deployment, and the services must
+be told about it:
+
+* `SOLANA_PROGRAM_ID` is a single value in both `services/backend` and
+  `services/solver`. A second variable is needed, and mint-time selection must
+  branch on execution mode: same-chain keeps the v1 program, cross-chain takes
+  this one.
+* The id is persisted per bundle as `config.validator`, so once a bundle is
+  minted the correct program travels with it. Only the selection at mint needs
+  the branch.
+
+That wiring belongs to EXBE-600 and is not part of this deployment.
+
+## Rollback and reclaim
+
+There is nothing to roll back to — this is a first deployment, so the rollback is
+simply not routing traffic here. The program can be closed to reclaim its rent
+once no intent PDA holds funds:
+
+```bash
+solana program close 2djkix1yxsoRQVgDpP4wYRSfCw5iv8brj65jnddwLBoZ \
+  --recipient FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy \
+  -u mainnet-beta
+```
+
+Closing is permanent and the address can never be reused. Any intent PDA still
+holding user funds becomes permanently inaccessible, so drain them first.
