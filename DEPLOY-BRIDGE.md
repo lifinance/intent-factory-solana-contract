@@ -21,6 +21,12 @@ unaudited code. A separate address avoids that entirely:
 
 The cost is a second program id to configure and a second rent balance.
 
+> **Superseded on the TypeScript side (2026-09-22).** The services key on a single
+> `SOLANA_PROGRAM_ID` for both lanes; production will run the **full build**
+> (variants 0–4) under that one id, so no second variable exists. This bridge-only
+> deployment serves local cross-chain development: point `SOLANA_PROGRAM_ID` at
+> `4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea` and same-chain flows fail, by design.
+
 ## Deployment record — first deployment, since closed
 
 > **Closed 2026-09-21** (signature `2oEC4yDU5oayEoacQw1JzqnMGUu6NqaXewAFRHnY34r74XKWrc64rEmFBMSpbfwPwEtDm3izmZSvQzH8FnWQBPM3`, 0.58613548 SOL reclaimed to the payer) and redeployed at `4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea` — see **Redeployment record** below. Kept as the record of the first deployment; the id can never be reused.
@@ -334,15 +340,17 @@ own program, and the custody slot inside the `isv2` hash preimage. So every
 cross-chain deposit address is specific to this deployment, and the services must
 be told about it:
 
-* `SOLANA_PROGRAM_ID` is a single value in both `services/backend` and
-  `services/solver`. A second variable is needed, and mint-time selection must
-  branch on execution mode: same-chain keeps the v1 program, cross-chain takes
-  this one.
-* The id is persisted per bundle as `config.validator`, so once a bundle is
-  minted the correct program travels with it. Only the selection at mint needs
-  the branch.
-
-That wiring belongs to EXBE-600 and is not part of this deployment.
+* `SOLANA_PROGRAM_ID` stays a single value in both `services/backend` and
+  `services/solver` (decided 2026-09-22): production deploys the full build, so
+  one id serves same-chain and cross-chain. For local cross-chain work point it at
+  this deployment and accept that same-chain fails.
+* The id is persisted per bundle as `bundles.validator`, so once a bundle is
+  minted the program it was derived against travels with it; both refund paths
+  read it back from the row.
+* The TypeScript wiring landed with EXBE-600 (`feature/exbe-600-…` in the
+  monorepo: SDK builders for variants 3 and 4, the v2 mint arm, both refund
+  paths, the solver's `execute_bridge` emit). The lane itself stays gated until
+  the EXBE-556 gate flip, sequenced after the full build is live.
 
 ## Rollback and reclaim
 
