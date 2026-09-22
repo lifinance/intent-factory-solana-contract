@@ -47,3 +47,19 @@ Field offsets after the 8-byte discriminator: `user` 8, `nonce` 40, `origin_chai
 `expires` 72, `fill_deadline` 76, `input_oracle` 80, `input.token` 112, `input.amount` 144,
 `outputs.len` 152, `outputs[0]` 156. The wider capture set (raw RPC responses, decode and
 wrap-measurement scripts) lives in the monorepo at `docs/solana-program/fixtures/lifiintents/`.
+
+## `v2-vectors.json`
+
+Wire vectors for the TypeScript SDK (`@intent-factory/solana-program-sdk` in the intent-factory
+monorepo), written and asserted by `tests/v2_vectors.rs`. Each vector is an `execute_bridge` or
+`refund_foreign_bridge` instruction encoded from the fixed inputs recorded beside it and processed
+successfully against the program ELF under Mollusk in the same test — so an SDK that reproduces the
+bytes reproduces bytes the program accepted. The file is byte-stable (no serde; a deterministic
+writer) and is copied verbatim into `packages/solana-program-sdk/test/fixtures/`. After a layout
+change:
+
+```sh
+UPDATE_VECTORS=1 SBF_OUT_DIR=target/deploy cargo test --test v2_vectors
+```
+
+then copy the file across; the SDK spec fails until it follows.
