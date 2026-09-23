@@ -11,7 +11,6 @@
 
 use intent_factory::bridge::carriers::lifi_intents::parse_order;
 use intent_factory::bridge::commitment::Terms;
-use intent_factory::bridge::commitment::{Hints, HINT_ALL, HINT_CHAIN, HINT_RECIPIENT, HINT_TOKEN};
 use intent_factory::bridge::cpi_scan::{read_overrides, scan_framing};
 use intent_factory::bridge::prefix::{parse_prefix, parse_refund_prefix, RefundBridgePrefix};
 use intent_factory::constants::{MAX_ACC_PER_CPI, MAX_CPI_NB, MAX_OVERRIDE_PER_CPI};
@@ -108,53 +107,32 @@ proptest! {
     }
 
     /// Every prefix the program can emit reads back identically, and the returned
-    /// cursor lands exactly where the hints end.
+    /// cursor lands exactly where the 34-byte prefix ends.
     #[test]
     fn bridge_prefix_roundtrips(
         perpetual in any::<bool>(),
-        amount_in in any::<u64>(),
         nonce in any::<u64>(),
         min_amount in any::<u64>(),
         min_out in any::<u128>(),
-        mask in 0u8..=HINT_ALL,
-        chain in any::<u64>(),
-        recipient in prop::array::uniform32(any::<u8>()),
-        token in prop::array::uniform32(any::<u8>()),
         cpi_count in 1u8..=MAX_CPI_NB,
     ) {
         let flags = u8::from(perpetual);
         let nonce = if perpetual { 0 } else { nonce };
 
         let mut bytes = vec![flags];
-        bytes.extend_from_slice(&amount_in.to_le_bytes());
         bytes.extend_from_slice(&nonce.to_le_bytes());
         bytes.extend_from_slice(&min_amount.to_le_bytes());
         bytes.extend_from_slice(&min_out.to_le_bytes());
-        bytes.push(mask);
-        if mask & HINT_CHAIN != 0 { bytes.extend_from_slice(&chain.to_le_bytes()); }
-        if mask & HINT_RECIPIENT != 0 { bytes.extend_from_slice(&recipient); }
-        if mask & HINT_TOKEN != 0 { bytes.extend_from_slice(&token); }
         bytes.push(cpi_count);
 
         let (prefix, cursor) = parse_prefix(&bytes).unwrap();
         prop_assert_eq!(cursor, bytes.len());
-        prop_assert_eq!(prefix.amount_in, amount_in);
+        prop_assert_eq!(cursor, 34);
         prop_assert_eq!(prefix.min_amount, min_amount);
         prop_assert_eq!(prefix.min_out, min_out);
         prop_assert_eq!(prefix.cpi_count, cpi_count);
         prop_assert_eq!(prefix.is_perpetual(), perpetual);
         prop_assert_eq!(prefix.nonce_for_salt(), if perpetual { None } else { Some(nonce) });
-
-        let expected = Hints {
-            mask,
-            dest_chain_id: if mask & HINT_CHAIN != 0 { chain } else { 0 },
-            recipient: if mask & HINT_RECIPIENT != 0 { recipient } else { [0u8; 32] },
-            dest_token: if mask & HINT_TOKEN != 0 { token } else { [0u8; 32] },
-        };
-        prop_assert_eq!(prefix.hints.mask, expected.mask);
-        prop_assert_eq!(prefix.hints.dest_chain_id, expected.dest_chain_id);
-        prop_assert_eq!(prefix.hints.recipient, expected.recipient);
-        prop_assert_eq!(prefix.hints.dest_token, expected.dest_token);
     }
 
     /// `Terms::decode` is `encode`'s exact inverse. The two sit on opposite sides
@@ -189,7 +167,6 @@ proptest! {
     #[test]
     fn refund_prefix_roundtrips(
         perpetual in any::<bool>(),
-        amount_in in any::<u64>(),
         nonce in any::<u64>(),
         min_amount in any::<u64>(),
         min_out in any::<u128>(),
@@ -203,16 +180,15 @@ proptest! {
         let terms = Terms { dest_chain_id, recipient, dest_token };
 
         let mut bytes = vec![flags];
-        bytes.extend_from_slice(&amount_in.to_le_bytes());
         bytes.extend_from_slice(&nonce.to_le_bytes());
         bytes.extend_from_slice(&min_amount.to_le_bytes());
         bytes.extend_from_slice(&min_out.to_le_bytes());
         bytes.extend_from_slice(&bound_mint);
         bytes.extend_from_slice(&terms.encode());
         prop_assert_eq!(bytes.len(), RefundBridgePrefix::LEN);
+        prop_assert_eq!(RefundBridgePrefix::LEN, 137);
 
         let prefix = parse_refund_prefix(&bytes).unwrap();
-        prop_assert_eq!(prefix.amount_in, amount_in);
         prop_assert_eq!(prefix.min_amount, min_amount);
         prop_assert_eq!(prefix.min_out, min_out);
         prop_assert_eq!(prefix.bound_mint.as_array(), &bound_mint);
@@ -226,7 +202,6 @@ proptest! {
     #[test]
     fn refund_prefix_refuses_trailing_bytes(tail in prop::collection::vec(any::<u8>(), 1..8)) {
         let mut bytes = vec![0u8];
-        bytes.extend_from_slice(&1u64.to_le_bytes());
         bytes.extend_from_slice(&2u64.to_le_bytes());
         bytes.extend_from_slice(&3u64.to_le_bytes());
         bytes.extend_from_slice(&4u128.to_le_bytes());

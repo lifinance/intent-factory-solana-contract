@@ -52,7 +52,6 @@ fn program_id() -> Pubkey {
 struct Header {
     funder: Pubkey,
     mint: Pubkey,
-    amount_in: u64,
     executor: Pubkey,
     terms: Terms,
     /// `None` is perpetual: the salt hashes no nonce and the wire carries `0`.
@@ -79,7 +78,6 @@ impl Header {
             &program_id(),
             &self.funder,
             &self.mint,
-            self.amount_in,
             &self.executor,
             &self.terms,
             self.nonce,
@@ -154,7 +152,6 @@ fn execute_vector(name: &'static str, perpetual: bool, with_fee_leg: bool) -> Ve
     let header = Header {
         funder,
         mint,
-        amount_in: AMOUNT_IN,
         executor,
         terms: OpenParams::captured(Pubkey::default(), mint, input_amount).terms(),
         nonce: if perpetual { None } else { Some(NONCE) },
@@ -205,12 +202,9 @@ fn execute_vector(name: &'static str, perpetual: bool, with_fee_leg: bool) -> Ve
 
     let data = execute_bridge_data(
         header.flags(),
-        header.amount_in,
         header.wire_nonce(),
         header.min_amount,
         header.min_out,
-        0,
-        &[],
         &cpi_blocks,
     );
     let instruction = build_execute_bridge_instruction(
@@ -305,7 +299,6 @@ fn refund_vector(
     let header = Header {
         funder,
         mint: bound_mint,
-        amount_in: AMOUNT_IN,
         executor,
         terms: refund_bridge_terms(),
         nonce: if perpetual { None } else { Some(NONCE) },
@@ -315,7 +308,6 @@ fn refund_vector(
     let pda = header.pda();
     let data = refund_foreign_bridge_payload(
         header.flags(),
-        header.amount_in,
         header.wire_nonce(),
         header.min_amount,
         header.min_out,
@@ -536,10 +528,9 @@ fn json_vector(v: &Vector) -> String {
         format!("      \"variant\": {}", v.variant),
         format!("      \"tokenProgram\": \"{}\"", v.token_program),
         format!(
-            "      \"header\": {{\n        \"funder\": \"{}\",\n        \"mint\": \"{}\",\n        \"amountIn\": \"{}\",\n        \"executor\": \"{}\",\n        \"terms\": {{ \"destChainId\": \"{}\", \"recipient\": \"{}\", \"destToken\": \"{}\" }},\n        \"nonce\": {nonce},\n        \"minAmount\": \"{}\",\n        \"minOut\": \"{}\"\n      }}",
+            "      \"header\": {{\n        \"funder\": \"{}\",\n        \"mint\": \"{}\",\n        \"executor\": \"{}\",\n        \"terms\": {{ \"destChainId\": \"{}\", \"recipient\": \"{}\", \"destToken\": \"{}\" }},\n        \"nonce\": {nonce},\n        \"minAmount\": \"{}\",\n        \"minOut\": \"{}\"\n      }}",
             h.funder,
             h.mint,
-            h.amount_in,
             h.executor,
             h.terms.dest_chain_id,
             hex(&h.terms.recipient),
@@ -584,7 +575,7 @@ fn json_vector(v: &Vector) -> String {
 fn render(vectors: &[Vector]) -> String {
     let body: Vec<String> = vectors.iter().map(json_vector).collect();
     format!(
-        "{{\n  \"schema\": \"intent-factory-solana/v2-wire-vectors/1\",\n  \"source\": \"tests/v2_vectors.rs — every vector was processed successfully against the program ELF under Mollusk before being written; regenerate with UPDATE_VECTORS=1 SBF_OUT_DIR=target/deploy cargo test --test v2_vectors\",\n  \"programId\": \"{PROGRAM_ID}\",\n  \"vectors\": [\n{}\n  ]\n}}\n",
+        "{{\n  \"schema\": \"intent-factory-solana/v2-wire-vectors/2\",\n  \"source\": \"tests/v2_vectors.rs — every vector was processed successfully against the program ELF under Mollusk before being written; regenerate with UPDATE_VECTORS=1 SBF_OUT_DIR=target/deploy cargo test --test v2_vectors\",\n  \"programId\": \"{PROGRAM_ID}\",\n  \"vectors\": [\n{}\n  ]\n}}\n",
         body.join(",\n")
     )
 }
@@ -615,8 +606,8 @@ fn the_committed_v2_wire_vectors_are_current() {
     );
 }
 
-/// The shape the SDK relies on: the hint-free variant-3 prefix is 44 bytes with
-/// the variant byte, and variant 4 is exactly 146.
+/// The shape the SDK relies on: the variant-3 prefix is 35 bytes with the
+/// variant byte (`cpi_count` at offset 34), and variant 4 is exactly 138.
 #[test]
 fn the_vectors_have_the_documented_fixed_sizes() {
     for v in all_vectors() {
@@ -624,15 +615,14 @@ fn the_vectors_have_the_documented_fixed_sizes() {
         match v.variant {
             3 => {
                 assert_eq!(d[0], 3);
-                assert_eq!(d[42], 0, "{}: hint_mask", v.name);
                 assert_eq!(
-                    usize::from(d[43]),
+                    usize::from(d[34]),
                     v.inner_instructions.len(),
                     "{}: cpi_count",
                     v.name
                 );
             }
-            4 => assert_eq!(d.len(), 146, "{}", v.name),
+            4 => assert_eq!(d.len(), 138, "{}", v.name),
             _ => unreachable!(),
         }
     }

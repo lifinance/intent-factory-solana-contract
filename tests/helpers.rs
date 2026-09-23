@@ -511,7 +511,6 @@ pub fn derive_intent_pda_v2(
     program_id: &Pubkey,
     funder: &Pubkey,
     mint: &Pubkey,
-    amount_in: u64,
     executor: &Pubkey,
     terms: &Terms,
     nonce: Option<u64>,
@@ -526,7 +525,6 @@ pub fn derive_intent_pda_v2(
         &to_addr(program_id),
         &to_addr(funder),
         &to_addr(mint),
-        amount_in,
         terms,
         nonce,
         &to_addr(executor),
@@ -538,26 +536,19 @@ pub fn derive_intent_pda_v2(
 }
 
 /// Serializes `execute_bridge` instruction data.
-#[allow(clippy::too_many_arguments)]
 pub fn execute_bridge_data(
     flags: u8,
-    amount_in: u64,
     nonce: u64,
     min_amount: u64,
     min_out: u128,
-    hint_mask: u8,
-    hints: &[u8],
     cpi_blocks: &[Vec<u8>],
 ) -> Vec<u8> {
     let mut data = Vec::new();
     data.push(3); // variant execute_bridge
     data.push(flags);
-    data.extend_from_slice(&amount_in.to_le_bytes());
     data.extend_from_slice(&nonce.to_le_bytes());
     data.extend_from_slice(&min_amount.to_le_bytes());
     data.extend_from_slice(&min_out.to_le_bytes());
-    data.push(hint_mask);
-    data.extend_from_slice(hints);
     data.push(cpi_blocks.len() as u8);
     for block in cpi_blocks {
         data.extend_from_slice(block);
@@ -604,11 +595,9 @@ pub fn refund_bridge_terms() -> Terms {
     }
 }
 
-/// `refund_foreign_bridge` (variant 4) instruction data: a fixed 146 bytes.
-#[allow(clippy::too_many_arguments)]
+/// `refund_foreign_bridge` (variant 4) instruction data: a fixed 138 bytes.
 pub fn refund_foreign_bridge_payload(
     flags: u8,
-    amount_in: u64,
     nonce: u64,
     min_amount: u64,
     min_out: u128,
@@ -618,7 +607,6 @@ pub fn refund_foreign_bridge_payload(
     let mut data = Vec::new();
     data.push(4); // variant refund_foreign_bridge
     data.push(flags);
-    data.extend_from_slice(&amount_in.to_le_bytes());
     data.extend_from_slice(&nonce.to_le_bytes());
     data.extend_from_slice(&min_amount.to_le_bytes());
     data.extend_from_slice(&min_out.to_le_bytes());

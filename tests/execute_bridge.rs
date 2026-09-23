@@ -39,8 +39,6 @@ struct Scenario {
     input_amount: u64,
     flags: u8,
     nonce: u64,
-    hint_mask: u8,
-    hints: Vec<u8>,
     clock: i64,
     /// Mutates the order after it is built from the capture.
     order_tweak: Option<Box<dyn Fn(&mut OpenParams)>>,
@@ -81,8 +79,6 @@ impl Scenario {
             input_amount: AMOUNT_IN,
             flags: 0,
             nonce: 42,
-            hint_mask: 0,
-            hints: Vec::new(),
             clock: i64::from(CAPTURED_FILL_DEADLINE) - 3600,
             order_tweak: None,
             data_tweak: None,
@@ -118,7 +114,6 @@ impl Scenario {
             &self.program_id,
             &self.funder,
             &self.mint,
-            self.amount_in,
             &self.executor,
             &terms,
             if self.flags & 1 != 0 {
@@ -173,12 +168,9 @@ impl Scenario {
 
         let mut data = execute_bridge_data(
             self.wire_flags.unwrap_or(self.flags),
-            self.amount_in,
             self.wire_nonce.unwrap_or(self.nonce),
             self.min_amount,
             self.wire_min_out.unwrap_or(self.min_out),
-            self.hint_mask,
-            &self.hints,
             &cpi_blocks,
         );
         data.extend_from_slice(&self.data_tail);
@@ -656,12 +648,9 @@ fn refuses_a_sponsor_that_is_not_the_executor() {
 
     let data = execute_bridge_data(
         0,
-        scenario.amount_in,
         scenario.nonce,
         scenario.min_amount,
         scenario.min_out,
-        0,
-        &[],
         &[cpi_block(12, &[(1, 0b11), (2, 0b10)], &open_data)],
     );
     let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
@@ -792,21 +781,4 @@ fn refuses_an_unknown_flag_bit() {
     let mut scenario = Scenario::new();
     scenario.flags = 0x02;
     scenario.expect_err(IntentSolverError::InvalidBridgeFlags);
-}
-
-#[test]
-fn refuses_an_unknown_hint_bit() {
-    let mut scenario = Scenario::new();
-    scenario.hint_mask = 0x08;
-    scenario.expect_err(IntentSolverError::InvalidHintMask);
-}
-
-/// lifiIntents binds every term itself, so a hint is an attempt to assert a
-/// delivery the bytes already describe.
-#[test]
-fn refuses_a_hint_for_a_term_the_carrier_binds() {
-    let mut scenario = Scenario::new();
-    scenario.hint_mask = 1; // HINT_CHAIN
-    scenario.hints = 8453u64.to_le_bytes().to_vec();
-    scenario.expect_err(IntentSolverError::HintNotAllowed);
 }

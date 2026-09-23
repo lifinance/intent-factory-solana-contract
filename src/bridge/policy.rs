@@ -11,7 +11,7 @@
 
 use pinocchio::{error::ProgramError, Address};
 
-use crate::bridge::commitment::{PartialTerms, Terms};
+use crate::bridge::commitment::Terms;
 use crate::bridge::facts::{CarrierFacts, InnerAccounts, Settlement};
 use crate::errors::IntentSolverError;
 
@@ -39,17 +39,6 @@ pub struct Bound {
     pub expected_custody: Address,
     pub input_amount: u64,
     pub terms: Terms,
-}
-
-impl Bound {
-    /// The terms as `resolve_terms` takes them: every one bound by the carrier.
-    pub fn partial_terms(&self) -> PartialTerms {
-        PartialTerms {
-            dest_chain_id: Some(self.terms.dest_chain_id),
-            recipient: Some(self.terms.recipient),
-            dest_token: Some(self.terms.dest_token),
-        }
-    }
 }
 
 /// Binds the decoded facts to this execution and refuses anything the program
@@ -241,7 +230,6 @@ mod tests {
         assert_eq!(bound.expected_custody, addr(CUSTODY));
         assert_eq!(bound.input_amount, 100);
         assert_eq!(bound.terms, facts().terms());
-        assert_eq!(bound.partial_terms().dest_chain_id, Some(8453));
     }
 
     #[test]

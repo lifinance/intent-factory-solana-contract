@@ -28,11 +28,12 @@ pub enum IntentSolverError {
     /// `flags` carries a bit other than `FLAG_PERPETUAL`, or a perpetual intent
     /// carries a non-zero nonce.
     InvalidBridgeFlags = 19,
-    /// `hint_mask` carries a bit outside `HINT_ALL`.
+    /// Reserved: raised by the hint machinery removed with EXBE-615 stage 2
+    /// (2026-09-23). Unreachable, kept so codes are never renumbered.
     InvalidHintMask = 20,
-    /// A hint was supplied for a term the carrier arm binds itself.
+    /// Reserved: see `InvalidHintMask`.
     HintNotAllowed = 21,
-    /// The arm cannot bind a term and no hint supplied it.
+    /// Reserved: see `InvalidHintMask`.
     MissingTermHint = 22,
     /// No CPI in the batch targets a registered carrier program.
     NoCarrierCpi = 23,

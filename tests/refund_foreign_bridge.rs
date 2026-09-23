@@ -58,8 +58,6 @@ struct Recovery {
     wire_flags: Option<u8>,
     nonce: u64,
     wire_nonce: Option<u64>,
-    amount_in: u64,
-    wire_amount_in: Option<u64>,
     min_amount: u64,
     wire_min_amount: Option<u64>,
     min_out: u128,
@@ -92,8 +90,6 @@ impl Recovery {
             wire_flags: None,
             nonce: NONCE,
             wire_nonce: None,
-            amount_in: AMOUNT_IN,
-            wire_amount_in: None,
             min_amount: MIN_AMOUNT,
             wire_min_amount: None,
             min_out: MIN_OUT,
@@ -123,7 +119,6 @@ impl Recovery {
             &self.program_id,
             &self.funder,
             &self.bound_mint,
-            self.amount_in,
             &self.executor,
             &self.committed_terms,
             if self.flags & 1 != 0 {
@@ -139,7 +134,6 @@ impl Recovery {
     fn data(&self) -> Vec<u8> {
         let mut data = refund_foreign_bridge_payload(
             self.wire_flags.unwrap_or(self.flags),
-            self.wire_amount_in.unwrap_or(self.amount_in),
             self.wire_nonce.unwrap_or(self.nonce),
             self.wire_min_amount.unwrap_or(self.min_amount),
             self.wire_min_out.unwrap_or(self.min_out),
@@ -398,15 +392,8 @@ fn flipping_the_perpetual_flag_derives_a_different_address() {
     recovery.expect_err(IntentSolverError::InvalidPda);
 }
 
-/// `amount_in` is a pure hash input on this path — never enforced, always bound.
-#[test]
-fn a_different_amount_in_derives_a_different_address() {
-    let mut recovery = Recovery::spl();
-    recovery.wire_amount_in = Some(AMOUNT_IN + 1);
-    recovery.expect_err(IntentSolverError::InvalidPda);
-}
-
-/// So is `min_amount`: there is no delivery here to measure it against.
+/// `min_amount` is a pure hash input on this path — never enforced, always bound:
+/// there is no delivery here to measure it against.
 #[test]
 fn a_different_min_amount_derives_a_different_address() {
     let mut recovery = Recovery::spl();
@@ -442,7 +429,7 @@ fn a_v1_intent_is_not_reachable_by_variant_4() {
         &recovery.program_id,
         &recovery.funder,
         &recovery.bound_mint,
-        recovery.amount_in,
+        AMOUNT_IN,
         &REFUND_SALT,
         &recovery.executor,
         &[Pubkey::new_unique()],

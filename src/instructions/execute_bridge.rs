@@ -21,7 +21,7 @@ use pinocchio::{
     AccountView, Address, ProgramResult,
 };
 
-use crate::bridge::commitment::{commit_v2, resolve_terms};
+use crate::bridge::commitment::commit_v2;
 use crate::bridge::cpi_scan::{bind_accounts, invoke_all, scan_framing};
 use crate::bridge::decode_carrier;
 use crate::bridge::facts::DecodeCtx;
@@ -106,7 +106,7 @@ pub fn execute_bridge(
     // ---- 5. Decode the carrier instruction and bind its facts to this intent -------------
     // The decoder owns shape and returns normalized facts; `bind` owns every
     // comparison with the intent and runs the same way for every carrier.
-    let (facts, unbindable_mask) = decode_carrier(
+    let facts = decode_carrier(
         carrier_program,
         carrier_data,
         carrier_accounts,
@@ -127,13 +127,11 @@ pub fn execute_bridge(
     let bound = bind(&facts, &ctx, carrier_accounts)?;
 
     // ---- 6. Rebuild the commitment and verify the PDA ------------------------------------
-    let terms = resolve_terms(bound.partial_terms(), unbindable_mask, &prefix.hints)?;
     let intent = commit_v2(
         program_id,
         funder.address(),
         &mint_pubkey,
-        prefix.amount_in,
-        &terms,
+        &bound.terms,
         prefix.nonce_for_salt(),
         executor.address(),
         prefix.min_amount,

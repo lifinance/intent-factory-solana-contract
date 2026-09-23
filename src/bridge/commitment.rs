@@ -9,9 +9,14 @@
 //! ```text
 //! terms = dest_chain_id(LE) ‖ recipient ‖ dest_token                    (72 bytes)
 //! salt  = sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE)])
-//! hash  = sha256("isv2" ‖ funder ‖ mint ‖ amount_in(LE) ‖ salt ‖ executor
+//! hash  = sha256("isv2" ‖ funder ‖ mint ‖ salt ‖ executor
 //!                ‖ 0x01 ‖ custody_slot ‖ min_amount(LE) ‖ min_out(LE, 16))
 //! ```
+//!
+//! The deposit amount is not a commitment field: two deposits by the same funder
+//! with identical terms, nonce and floors share an address, and uniqueness rests
+//! on the nonce. `min_amount` is the amount word the address carries — the least
+//! the carrier must take — and it is compared against the carrier's own bytes.
 //!
 //! `execute_bridge` never receives the salt: it decodes the carrier instruction,
 //! rebuilds the terms from the bytes it is about to execute, recomputes the salt,
@@ -48,12 +53,6 @@ pub const BRIDGE_TRANSFER_NB: u8 = 1;
 
 /// `flags` bit 0: the intent is perpetual, so the salt carries no nonce.
 pub const FLAG_PERPETUAL: u8 = 1;
-
-pub const HINT_CHAIN: u8 = 1;
-pub const HINT_RECIPIENT: u8 = 2;
-pub const HINT_TOKEN: u8 = 4;
-/// Every hint bit this program understands.
-pub const HINT_ALL: u8 = HINT_CHAIN | HINT_RECIPIENT | HINT_TOKEN;
 
 /// The user-intent terms a cross-chain bundle commits to.
 ///
@@ -108,77 +107,6 @@ impl Terms {
     }
 }
 
-/// What a carrier arm could bind from its own instruction bytes. `None` marks a
-/// term this carrier's wire format cannot express, which the caller must supply
-/// as a hint.
-#[derive(Clone, Copy, Default, Debug)]
-pub struct PartialTerms {
-    pub dest_chain_id: Option<u64>,
-    pub recipient: Option<[u8; 32]>,
-    pub dest_token: Option<[u8; 32]>,
-}
-
-/// Terms supplied in the instruction data for fields the carrier cannot bind.
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Hints {
-    pub mask: u8,
-    pub dest_chain_id: u64,
-    pub recipient: [u8; 32],
-    pub dest_token: [u8; 32],
-}
-
-/// Folds what the arm decoded together with what the caller hinted.
-///
-/// The asymmetry is the security property: a hint is accepted **only** for a term
-/// the arm declares it cannot bind (`unbindable_mask`). A caller can therefore
-/// never substitute its own value for a field that is present in the carrier
-/// bytes — the strongest available source always wins, and a hint on a bindable
-/// field is a refusal rather than a silent override.
-pub fn resolve_terms(
-    arm: PartialTerms,
-    unbindable_mask: u8,
-    hints: &Hints,
-) -> Result<Terms, ProgramError> {
-    if hints.mask & !unbindable_mask != 0 {
-        return Err(IntentSolverError::HintNotAllowed.into());
-    }
-
-    let dest_chain_id = resolve_field(
-        arm.dest_chain_id,
-        hints.mask & HINT_CHAIN != 0,
-        hints.dest_chain_id,
-    )?;
-    let recipient = resolve_field(
-        arm.recipient,
-        hints.mask & HINT_RECIPIENT != 0,
-        hints.recipient,
-    )?;
-    let dest_token = resolve_field(
-        arm.dest_token,
-        hints.mask & HINT_TOKEN != 0,
-        hints.dest_token,
-    )?;
-
-    Ok(Terms {
-        dest_chain_id,
-        recipient,
-        dest_token,
-    })
-}
-
-fn resolve_field<T>(bound: Option<T>, hinted: bool, hint: T) -> Result<T, ProgramError> {
-    match (bound, hinted) {
-        (Some(value), false) => Ok(value),
-        (None, true) => Ok(hint),
-        // The arm bound it AND a hint was supplied: unreachable, because the
-        // mask check above already refused any hint outside `unbindable_mask`
-        // and an arm never marks a field it binds as unbindable. Refuse loudly
-        // rather than silently preferring one source.
-        (Some(_), true) => Err(IntentSolverError::HintNotAllowed.into()),
-        (None, false) => Err(IntentSolverError::MissingTermHint.into()),
-    }
-}
-
 /// `sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE)])`.
 ///
 /// A perpetual intent omits the nonce entirely (rather than hashing a zero), so
@@ -196,22 +124,20 @@ pub fn salt_v2(funder: &Address, terms: &Terms, nonce: Option<u64>) -> [u8; 32] 
     hasher.finalize().into()
 }
 
-/// `sha256("isv2" ‖ funder ‖ mint ‖ amount_in(LE) ‖ salt ‖ executor ‖ 0x01
+/// `sha256("isv2" ‖ funder ‖ mint ‖ salt ‖ executor ‖ 0x01
 /// ‖ custody_slot ‖ min_amount(LE) ‖ min_out(LE, 16))` — v1's field order with
 /// `transfer_nb = 1`, then the destination-output floor.
 ///
 /// The two floors are hash fields rather than salt fields on purpose. The salt
 /// is rebuilt from the carrier's decoded values, so it can only express
 /// equality; a floor is an inequality, so it travels in instruction data,
-/// enters the hash from there, and the arm compares the carrier's promise
+/// enters the hash from there, and the policy compares the carrier's promise
 /// against it. `min_amount` is the least the carrier must take on this chain;
 /// `min_out` is the least it must promise to deliver, in raw units of the
 /// committed destination token.
-#[allow(clippy::too_many_arguments)]
 pub fn hash_intent_v2(
     funder: &Address,
     mint: &Address,
-    amount_in: u64,
     salt: &[u8; 32],
     executor: &Address,
     custody_slot: &Address,
@@ -222,7 +148,6 @@ pub fn hash_intent_v2(
     hasher.update(PREIMAGE_DOMAIN_V2);
     hasher.update(funder.as_ref());
     hasher.update(mint.as_ref());
-    hasher.update(amount_in.to_le_bytes());
     hasher.update(salt.as_slice());
     hasher.update(executor.as_ref());
     hasher.update([BRIDGE_TRANSFER_NB]);
@@ -268,7 +193,6 @@ pub fn commit_v2(
     program_id: &Address,
     funder: &Address,
     mint: &Address,
-    amount_in: u64,
     terms: &Terms,
     nonce: Option<u64>,
     executor: &Address,
@@ -279,7 +203,6 @@ pub fn commit_v2(
     let hash = hash_intent_v2(
         funder,
         mint,
-        amount_in,
         &salt,
         executor,
         custody_slot(program_id),
@@ -314,11 +237,9 @@ pub fn salt_preimage_v2(funder: &Address, terms: &Terms, nonce: Option<u64>) -> 
 /// Materializes the byte string `hash_intent_v2` hashes. Tests and
 /// formal-verification harnesses only; pinned by `preimage_matches_hash_v2`.
 #[cfg(any(test, kani))]
-#[allow(clippy::too_many_arguments)]
 pub fn intent_preimage_v2(
     funder: &Address,
     mint: &Address,
-    amount_in: u64,
     salt: &[u8; 32],
     executor: &Address,
     custody_slot: &Address,
@@ -329,7 +250,6 @@ pub fn intent_preimage_v2(
     v.extend_from_slice(PREIMAGE_DOMAIN_V2);
     v.extend_from_slice(funder.as_ref());
     v.extend_from_slice(mint.as_ref());
-    v.extend_from_slice(&amount_in.to_le_bytes());
     v.extend_from_slice(salt.as_slice());
     v.extend_from_slice(executor.as_ref());
     v.push(BRIDGE_TRANSFER_NB);
@@ -360,7 +280,6 @@ mod tests {
         hash_intent_v2(
             &addr(0x11),
             &addr(0x22),
-            7,
             &[0x33; 32],
             &addr(0x44),
             &addr(0x55),
@@ -371,13 +290,14 @@ mod tests {
 
     /// Known-answer test: freezes the v2 intent-hash preimage layout. The SDK
     /// (EXBE-600) reproduces this vector; any change here is a breaking protocol
-    /// change that strands every deposit address already handed out.
+    /// change that strands every deposit address already handed out. Re-pinned
+    /// 2026-09-23 when `amount_in` left the preimage (EXBE-615, 197 → 189 bytes).
     #[test]
     fn known_answer_vector_hash_v2() {
         let expected: [u8; 32] = [
-            0xca, 0x21, 0x41, 0xf9, 0xea, 0x65, 0x54, 0xaf, 0x32, 0xf4, 0xd1, 0xaf, 0x34, 0x37,
-            0xd5, 0xa5, 0xef, 0x66, 0xde, 0xf3, 0x09, 0x43, 0xcb, 0x85, 0xe5, 0xe0, 0x93, 0xf5,
-            0x47, 0x10, 0xa9, 0x4f,
+            0xde, 0x29, 0x16, 0x36, 0xe7, 0x05, 0xdd, 0xa6, 0xdb, 0x6f, 0x5f, 0xd1, 0x39, 0xcf,
+            0xa7, 0xce, 0xaa, 0x52, 0x60, 0xe0, 0xf6, 0xe5, 0x87, 0xb4, 0x18, 0x0d, 0x91, 0x58,
+            0xeb, 0x62, 0x7d, 0x09,
         ];
         assert_eq!(baseline_hash(), expected);
     }
@@ -414,7 +334,6 @@ mod tests {
             hash_intent_v2(
                 &other,
                 &addr(0x22),
-                7,
                 &[0x33; 32],
                 &addr(0x44),
                 &addr(0x55),
@@ -427,20 +346,6 @@ mod tests {
             hash_intent_v2(
                 &addr(0x11),
                 &other,
-                7,
-                &[0x33; 32],
-                &addr(0x44),
-                &addr(0x55),
-                3,
-                5
-            )
-        );
-        assert_ne!(
-            base,
-            hash_intent_v2(
-                &addr(0x11),
-                &addr(0x22),
-                8,
                 &[0x33; 32],
                 &addr(0x44),
                 &addr(0x55),
@@ -455,7 +360,6 @@ mod tests {
             hash_intent_v2(
                 &addr(0x11),
                 &addr(0x22),
-                7,
                 &salt2,
                 &addr(0x44),
                 &addr(0x55),
@@ -468,7 +372,6 @@ mod tests {
             hash_intent_v2(
                 &addr(0x11),
                 &addr(0x22),
-                7,
                 &[0x33; 32],
                 &other,
                 &addr(0x55),
@@ -481,7 +384,6 @@ mod tests {
             hash_intent_v2(
                 &addr(0x11),
                 &addr(0x22),
-                7,
                 &[0x33; 32],
                 &addr(0x44),
                 &other,
@@ -494,7 +396,6 @@ mod tests {
             hash_intent_v2(
                 &addr(0x11),
                 &addr(0x22),
-                7,
                 &[0x33; 32],
                 &addr(0x44),
                 &addr(0x55),
@@ -507,7 +408,6 @@ mod tests {
             hash_intent_v2(
                 &addr(0x11),
                 &addr(0x22),
-                7,
                 &[0x33; 32],
                 &addr(0x44),
                 &addr(0x55),
@@ -583,7 +483,6 @@ mod tests {
             &program_id,
             &addr(0x11),
             &addr(0x22),
-            7,
             &terms(),
             Some(42),
             &addr(0x44),
@@ -599,7 +498,6 @@ mod tests {
             hash_intent_v2(
                 &addr(0x11),
                 &addr(0x22),
-                7,
                 &salt,
                 &addr(0x44),
                 &program_id,
@@ -625,7 +523,6 @@ mod tests {
             &addr(0x99),
             &addr(0x11),
             &addr(0x22),
-            7,
             &terms(),
             Some(42),
             &addr(0x44),
@@ -637,7 +534,6 @@ mod tests {
             &addr(0x98),
             &addr(0x11),
             &addr(0x22),
-            7,
             &terms(),
             Some(42),
             &addr(0x44),
@@ -667,16 +563,15 @@ mod tests {
         let pre = intent_preimage_v2(
             &addr(0x11),
             &addr(0x22),
-            7,
             &[0x33; 32],
             &addr(0x44),
             &addr(0x55),
             3,
             5,
         );
-        // domain(4) + funder(32) + mint(32) + amount(8) + salt(32) + executor(32)
+        // domain(4) + funder(32) + mint(32) + salt(32) + executor(32)
         // + transfer_nb(1) + custody(32) + min(8) + min_out(16)
-        assert_eq!(pre.len(), 197);
+        assert_eq!(pre.len(), 189);
         assert_eq!(&Sha256::digest(&pre)[..], &baseline_hash()[..]);
     }
 
@@ -696,81 +591,5 @@ mod tests {
             &Sha256::digest(&perpetual)[..],
             &salt_v2(&addr(0x11), &terms(), None)[..]
         );
-    }
-
-    #[test]
-    fn resolve_terms_prefers_bound_values_and_refuses_overrides() {
-        let bound = PartialTerms {
-            dest_chain_id: Some(8453),
-            recipient: Some([0x66; 32]),
-            dest_token: Some([0x77; 32]),
-        };
-
-        // An arm that binds everything, with no hints, resolves cleanly.
-        let resolved = resolve_terms(bound, 0, &Hints::default()).unwrap();
-        assert_eq!(resolved, terms());
-
-        // A hint for a bindable field is refused, never silently applied.
-        let hints = Hints {
-            mask: HINT_TOKEN,
-            dest_token: [0xEE; 32],
-            ..Default::default()
-        };
-        assert_eq!(
-            resolve_terms(bound, 0, &hints).unwrap_err(),
-            IntentSolverError::HintNotAllowed.into()
-        );
-    }
-
-    #[test]
-    fn resolve_terms_accepts_hints_only_within_the_unbindable_mask() {
-        let partial = PartialTerms {
-            dest_chain_id: Some(8453),
-            recipient: Some([0x66; 32]),
-            dest_token: None,
-        };
-        let hints = Hints {
-            mask: HINT_TOKEN,
-            dest_token: [0x77; 32],
-            ..Default::default()
-        };
-
-        assert_eq!(resolve_terms(partial, HINT_TOKEN, &hints).unwrap(), terms());
-
-        // Same arm, no hint supplied: the term is unknowable, so refuse.
-        assert_eq!(
-            resolve_terms(partial, HINT_TOKEN, &Hints::default()).unwrap_err(),
-            IntentSolverError::MissingTermHint.into()
-        );
-    }
-
-    /// Resolution is total: every (mask, partial) combination either resolves or
-    /// returns one of the two hint errors — it never panics.
-    #[test]
-    fn resolve_terms_is_total() {
-        for mask in 0u8..=HINT_ALL {
-            for bits in 0u8..8 {
-                let partial = PartialTerms {
-                    dest_chain_id: (bits & 1 != 0).then_some(8453),
-                    recipient: (bits & 2 != 0).then_some([0x66; 32]),
-                    dest_token: (bits & 4 != 0).then_some([0x77; 32]),
-                };
-                for hint_mask in 0u8..=HINT_ALL {
-                    let hints = Hints {
-                        mask: hint_mask,
-                        dest_chain_id: 8453,
-                        recipient: [0x66; 32],
-                        dest_token: [0x77; 32],
-                    };
-                    match resolve_terms(partial, mask, &hints) {
-                        Ok(t) => assert_eq!(t, terms()),
-                        Err(e) => assert!(
-                            e == IntentSolverError::HintNotAllowed.into()
-                                || e == IntentSolverError::MissingTermHint.into()
-                        ),
-                    }
-                }
-            }
-        }
     }
 }

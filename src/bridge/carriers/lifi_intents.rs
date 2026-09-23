@@ -172,8 +172,6 @@ impl CarrierDecoder for LifiIntents {
     /// A filler decides whether to deliver; the order carries the refund user
     /// and both deadlines.
     const SETTLEMENT: Settlement = Settlement::Filled;
-    /// The order carries every term, so no hint is ever accepted.
-    const UNBINDABLE_MASK: u8 = 0;
 
     /// Parses the order and checks it against the settler's own account list.
     ///

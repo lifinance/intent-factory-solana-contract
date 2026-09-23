@@ -146,9 +146,6 @@ pub trait CarrierDecoder {
     /// The carrier program this decoder understands.
     const PROGRAM_ID: Address;
     const SETTLEMENT: Settlement;
-    /// Terms this carrier's wire format cannot express, which the caller may
-    /// therefore supply as hints. Zero for every admitted carrier.
-    const UNBINDABLE_MASK: u8;
 
     /// Parses the carrier instruction and checks it against the carrier's own
     /// account list. Refuses malformed or self-contradicting input; never

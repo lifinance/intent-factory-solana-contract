@@ -21,8 +21,7 @@ pub fn is_registered_carrier(program_id: &Address) -> bool {
     REGISTERED_CARRIERS.iter().any(|id| id == program_id)
 }
 
-/// Decodes with the carrier that owns `program_id`, returning its facts and the
-/// mask of terms it cannot bind.
+/// Decodes with the carrier that owns `program_id`.
 ///
 /// A `match` on the program id rather than a `dyn` dispatch: the compiler sees
 /// through it and no vtable reaches the deployed binary. Only ever called for a
@@ -33,22 +32,11 @@ pub fn decode_carrier<A: InnerAccounts + ?Sized>(
     inner_data: &[u8],
     inner_accounts: &A,
     ctx: &DecodeCtx,
-) -> Result<(CarrierFacts, u8), ProgramError> {
+) -> Result<CarrierFacts, ProgramError> {
     if program_id == &lifi_intents::PROGRAM_ID {
-        return run::<lifi_intents::LifiIntents, A>(inner_data, inner_accounts, ctx);
+        return lifi_intents::LifiIntents::decode(inner_data, inner_accounts, ctx);
     }
     Err(IntentSolverError::NoCarrierCpi.into())
-}
-
-fn run<D: CarrierDecoder, A: InnerAccounts + ?Sized>(
-    inner_data: &[u8],
-    inner_accounts: &A,
-    ctx: &DecodeCtx,
-) -> Result<(CarrierFacts, u8), ProgramError> {
-    Ok((
-        D::decode(inner_data, inner_accounts, ctx)?,
-        D::UNBINDABLE_MASK,
-    ))
 }
 
 #[cfg(test)]
@@ -121,10 +109,9 @@ mod tests {
             from_program: &token_program,
         };
 
-        let (facts, mask) =
+        let facts =
             decode_carrier(&lifi_intents::PROGRAM_ID, FIXTURE_OPEN, &accounts[..], &ctx).unwrap();
 
-        assert_eq!(mask, 0);
         assert_eq!(facts.settlement, Settlement::Filled);
         assert_eq!(
             facts.settlement,
