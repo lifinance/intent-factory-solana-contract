@@ -207,6 +207,52 @@ Deployed to mainnet in slot `449085899`, verified 2026-09-21. This is the live b
 The next larger build fits without an extend up to 126,808 bytes; beyond that the loader's
 10,240-byte extend minimum applies again.
 
+## Pending upgrade — EXBE-615: CarrierFacts split, no deadlines, hints and `amount_in` removed (2026-09-23)
+
+The bytes deployed above read a **43-byte** `execute_bridge` prefix with a `hint_mask`, a
+**145-byte** `refund_foreign_bridge` payload and a **197-byte** preimage, and compare the carrier's
+deadlines against the clock. The current source (PR #4, commits `3ea469d`…) splits carrier decoding
+from the generic policy (`CarrierFacts`, `policy::bind`), drops the deadline checks, and removes
+`hint_mask`/hints and `amount_in` from both wires and from the preimage — **34-byte prefix, 137-byte
+refund payload, 189-byte preimage**, domain still `isv2`. **The two encodings are wire-incompatible:**
+sent to the deployed program, the first 8 bytes of `nonce` are read as `amount_in` and the head
+misparses; every such mismatch fails `InvalidPda` before any CPI, funds untouched. The wire vectors
+moved to schema `intent-factory-solana/v2-wire-vectors/2`, and the SDK copy in the monorepo must
+follow (PR #398).
+
+| | |
+|---|---|
+| Bridge-only build | 114,208 bytes, sha256 `2df8cb78d8574fe267c50c98fd56463f26429216701f177b69aa7fc3cb120c21` |
+| Full build | 140,544 bytes, sha256 `b3cf77b42e423537e0b902fdd31ab242d4f6019e67dabb19a3c83f047de0f5cb` |
+| Tests | 231 green on the full build; 30/30 `execute_bridge` and 29/30 `refund_foreign_bridge` against the bridge-only ELF (the one divergence is the documented variant-2 cross-version test) |
+| Wrapped sponsored route | 1,115 B, 117 B of headroom (`measure-wrap.mjs`, 35-byte prefix) |
+| Compute | 115,805 CU for the wrapped `open` under Mollusk (121,926 before) |
+| Extend needed | none: the artifact is 12,600 B under the 126,808-byte account |
+
+**Precondition — no live v2 deposit under the old encoding.** A PDA derived with the 197-byte
+preimage is underivable by the new program and by the new SDK. Before upgrading, run against
+production and any shared staging database:
+
+```sql
+SELECT b.account_address, b.validator, b.perpetual, f.status, f.expires_at, b.deposit_tx_hash
+FROM bundles b JOIN bundle_fsm f USING (account_address, chain_id)
+WHERE b.chain_id = 1151111081099710
+  AND b.execution_mode = 'cross_chain_lifi_v1'
+  AND (f.status NOT IN ('COMPLETED', 'REFUNDED') OR b.perpetual);
+```
+
+It must return no rows, and any returned address must hold zero lamports and zero tokens. A live row
+is refunded with the current SDK and program first. Expected: none — the Solana cross-chain lane is
+closed on `main` (`solanaSameChainOnlyPolicy`) and the drill rows are terminal.
+
+The upgrade is in place, no extend: `solana program deploy target/deploy-bridge/intent_factory.so
+--program-id 4Qn6aL9ZxxaDDgaqr6ci9hVgBdkwcvE8kqnNK6exXjea --upgrade-authority <authority>` with the
+authority `FWBFaryt…` paying, then dump and hash the first 114,208 bytes against the artifact.
+Rollout order: DB check → program upgrade → monorepo PR #398 merge and service deploy. Either order
+between the last two fails closed at `InvalidPda` before any `invoke_signed`; program-first keeps
+the vectors and the deployed bytes in the order they were proven. Record slot, signature and hash
+here after the upgrade.
+
 ## Facts for the first deployment (`2djkix1y…`, closed)
 
 | | |
@@ -260,15 +306,15 @@ shasum -a 256 target/deploy-bridge/intent_factory.so
 That is the one way to deploy the wrong binary, so move the artifact aside as
 above and verify the sha256 against the table before every deploy.
 
-Restore the full build with a plain `cargo build-sbf`; it returns to 141,544
-bytes, sha256 `9180ab0d…`.
+Restore the full build with a plain `cargo build-sbf`; it returns to 140,544
+bytes, sha256 `b3cf77b4…` (2026-09-23).
 
 ## Verify v1 is really absent
 
 Run the suites against the bridge-only ELF rather than trusting the feature flag:
 
 ```bash
-SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 27 pass
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 30 pass
 SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 29 pass, 1 known
 SBF_OUT_DIR=target/deploy-bridge cargo test --test execute                 # must FAIL
 ```
@@ -278,7 +324,7 @@ succeeding, and `refund_foreign_bridge` has exactly one expected divergence —
 `a_v2_intent_is_not_reachable_by_variant_2` asserts `InvalidPda` but now gets
 `InvalidInstructionData`, because variant 2 no longer exists. The property it
 guards holds more strongly here, not less. The test is written for the full
-build, where the whole suite is 208 green, and is deliberately left alone.
+build, where the whole suite is 231 green (2026-09-23), and is deliberately left alone.
 
 ## Pre-flight
 

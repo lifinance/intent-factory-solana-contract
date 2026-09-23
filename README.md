@@ -34,7 +34,7 @@ Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentF
 > rustfmt-clean — so format new files individually; the sha pin will fail if you forget.)
 >
 > Changes outside the new files: `pub mod` lines in `src/lib.rs` and `src/instructions/mod.rs`, two
-> match arms in the dispatcher, error codes 19–33 appended to `src/errors.rs`, and two Cargo entries.
+> match arms in the dispatcher, error codes 19–34 appended to `src/errors.rs` (20–22 and 30–31 reserved since EXBE-615), and two Cargo entries.
 > Variant 4 added no error codes at all — every refusal it makes was already named.
 
 | | |
@@ -56,8 +56,8 @@ Both files must be 107,408 bytes and hash to `62fc710f…1320f`.
 Anchor on the **binary hash**, not commit SHAs: the fix was cherry-picked onto this branch, so commit ids differ from the branch it was audited on while the compiled bytes do not.
 
 This check reproduces the *audited* build, i.e. a worktree without the cross-chain instructions. With
-variants 3–4 the binary is **141,544 bytes** (sha256 `9180ab0d67490e0e21aab07a33f99b18b921228bea3b3b1a180a74a34cf972d7` for the current
-source), 34,136 bytes larger than the deployed program — see [`DEPLOY.md`](./DEPLOY.md)
+variants 3–4 the binary is **140,544 bytes** (sha256 `b3cf77b42e423537e0b902fdd31ab242d4f6019e67dabb19a3c83f047de0f5cb` for the current
+source), 33,136 bytes larger than the deployed program — see [`DEPLOY.md`](./DEPLOY.md)
 for the `solana program extend` step that upgrade requires.
 
 ---
@@ -353,8 +353,8 @@ Two independent assertions:
 ```text
 terms = dest_chain_id(LE, 8) ‖ recipient(32) ‖ dest_token(32)                    // 72 bytes
 salt  = sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE, 8)])                    // nonce omitted when perpetual
-hash  = sha256("isv2" ‖ funder ‖ mint ‖ amount_in(LE) ‖ salt ‖ executor
-               ‖ 0x01 ‖ CUSTODY_SLOT ‖ min_amount(LE) ‖ min_out(LE, 16))          // 197 bytes
+hash  = sha256("isv2" ‖ funder ‖ mint ‖ salt ‖ executor
+               ‖ 0x01 ‖ CUSTODY_SLOT ‖ min_amount(LE) ‖ min_out(LE, 16))          // 189 bytes
 PDA   = find_program_address([INTENT_PDA_SEED, hash], program_id)
 ```
 
@@ -364,6 +364,10 @@ only** — destination chain, recipient, token. Carrier-internal pins (oracles, 
 deliberately excluded: they are enforced by the carrier itself, and hashing them would make the
 deposit address carrier-specific, which would pin a bundle to one carrier at mint time.
 
+The deposit amount is not a commitment field (EXBE-615 stage 2): two deposits by the same funder with
+identical terms, nonce and floors share an address, and uniqueness rests on the nonce. `min_amount` is
+the amount word the address carries.
+
 Non-Solana addresses are right-aligned in their 32-byte word (an EVM address is 12 zero bytes then 20
 significant ones).
 
@@ -371,25 +375,22 @@ The two floors are hash fields, not salt fields, on purpose. The salt is rebuilt
 decoded values, so it can only express equality; a floor is an inequality. `min_amount` (the least the
 carrier must take on this chain) and `min_out` (the least it must promise to deliver, in raw units of
 `dest_token` on `dest_chain_id`, a u128 because 18-decimal destination amounts exceed u64) travel in
-instruction data, enter the hash from there, and the arm compares the carrier's own words against
+instruction data, enter the hash from there, and the policy compares the carrier's own words against
 them. A route that promises more than `min_out` executes; the surplus is the depositor's.
 
 ### Instruction data
 
 ```text
-flags u8 | amount_in u64 | nonce u64 | min_amount u64 | min_out u128 | hint_mask u8
-         | hints (0..=72 bytes, in bit order) | cpi_count u8 | CPI blocks…
+flags u8 | nonce u64 | min_amount u64 | min_out u128 | cpi_count u8 | CPI blocks…
 ```
 
 - `flags` bit 0 = perpetual (the salt then hashes no nonce, and `nonce` must be `0`). Any other bit is
   refused.
-- `hint_mask` bits: `1` chain (8 bytes), `2` recipient (32), `4` token (32). Hints are accepted **only**
-  for terms the carrier arm declares it cannot bind (`UNBINDABLE_MASK`); a hint for a bindable term is
-  `HintNotAllowed`, so a caller can never substitute its own value for one present in the bytes.
 - The CPI blocks are framed exactly as `execute`'s.
 
-Fixed prefix after the variant byte: **43 bytes** (41 for `execute`: its 32-byte salt is replaced by
-an 8-byte nonce and a 16-byte output floor).
+Fixed prefix after the variant byte: **34 bytes** (`execute`'s is 41: the 32-byte salt and the 8-byte
+amount are replaced by an 8-byte nonce and a 16-byte output floor). Every term comes from the carrier's
+bytes; the wire carries no hints.
 
 ### Accounts
 
@@ -411,7 +412,7 @@ fewer account index on the wire, and nothing for a caller to point elsewhere.
 Ordered so every refusal happens before value moves: parse prefix → account header → source path →
 **scan the whole CPI section without invoking** (framing, self-CPI, denylist, exact
 consumption, exactly one registered carrier) → decode the carrier instruction into `CarrierFacts` →
-bind them (`policy::bind`: mint, floors, slots, custody) → resolve terms → recompute salt and hash →
+bind them (`policy::bind`: mint, floors, slots, custody) → recompute salt and hash from the decoded terms →
 verify PDA → pre-snapshot the custody slot the bind proved →
 invoke every CPI → sweep (native source) → drain and delta checks, plus `delta == declared amount` →
 close the source ATA.
@@ -424,16 +425,16 @@ diagnostic it logs, because `InvalidPda` alone cannot tell an operator *which* t
 A carrier decoder implements `src/bridge/facts.rs::CarrierDecoder`: one `decode` that returns
 `CarrierFacts` — the normalized delivery terms, input token and amount, promised output, the slots of
 its own account list the policy binds, the custody account re-derived from its bytes, and its refund
-and time words — plus `SETTLEMENT` and `UNBINDABLE_MASK`. The decoder owns shape only; every
+and time words — plus `SETTLEMENT`. The decoder owns shape only; every
 comparison with the intent lives in `src/bridge/policy.rs::bind` and runs identically for every
 carrier, so a second carrier is one decoder module and one registry line
 (`src/bridge/carriers/mod.rs`). The decoder is selected by the program id of the single registered
 carrier CPI in the batch — the commitment names no carrier, so a bundle may route through any
 admitted carrier at solve time.
 
-| Carrier | Program | Instruction | Binds | Unbindable |
-| --- | --- | --- | --- | --- |
-| `lifiIntents` | `LiFiRp8RM7nJUZyUYC9FPPpDr7sAy5XPfBN6ABzBgT7` | `open` (`e4dc9b47c7bd3c2d`) | chain, recipient, token | none |
+| Carrier | Program | Instruction | Binds |
+| --- | --- | --- | --- |
+| `lifiIntents` | `LiFiRp8RM7nJUZyUYC9FPPpDr7sAy5XPfBN6ABzBgT7` | `open` (`e4dc9b47c7bd3c2d`) | chain, recipient, token, floor, refund, deadlines |
 
 **lifiIntents** (`src/bridge/carriers/lifi_intents.rs`). The Borsh `StandardOrder` argument *is* the intent, so
 every term comes from the bytes and no external evidence is needed. Custody is
@@ -457,8 +458,9 @@ PDA-source route; both captures are committed under `tests/fixtures/` (see its R
 tests rather than a funded bundle. `scripts/dump-settler.sh` re-checks the deployed bytes against the
 committed fixture — the settler is upgradeable.
 
-Measured on the captured route: **113,164 CU** for the whole wrapped execution (the bare `open` costs
-51,609 CU on mainnet, measured before `min_out`), and a 1,124-byte v0 transaction with no lookup table.
+Measured on the captured route (2026-09-23, after EXBE-615): **115,805 CU** for the wrapped `open`
+under Mollusk (the bare `open` costs 51,609 CU on mainnet), and a **1,115-byte** v0 transaction with no
+lookup table, 117 B of headroom.
 
 ### CPI safety
 
@@ -498,8 +500,8 @@ amount and no destination, it only addresses the vault. Wrong values derive a di
 travelling in data: the caller supplies a preimage field and is checked **by derivation, not by
 comparison**.
 
-That argument holds only while those fields feed nothing but the commitment. `amount_in`,
-`min_amount` and `min_out` in particular are never enforced here — there is no delivery to measure them against. The
+That argument holds only while those fields feed nothing but the commitment. `min_amount` and
+`min_out` in particular are never enforced here — there is no delivery to measure them against. The
 `funds_are_untouched_when_the_terms_are_wrong` test pins it.
 
 ### Authorization
@@ -510,21 +512,20 @@ only ever land at the hash-bound `funder` (SOL sweep) or its canonical ATA (SPL)
 
 ### `refund_foreign_bridge` instruction data layout
 
-Fixed at 145 bytes after the variant byte; parsed exact-length.
+Fixed at 137 bytes after the variant byte; parsed exact-length.
 
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | `flags` (bit 0 = perpetual) |
-| 1 | 8 | `amount_in` u64 LE — commitment input only |
-| 9 | 8 | `nonce` u64 LE (must be `0` when perpetual) |
-| 17 | 8 | `min_amount` u64 LE — commitment input only |
-| 25 | 16 | `min_out` u128 LE — commitment input only |
-| 41 | 32 | `bound_mint` |
-| 73 | 8 | `terms.dest_chain_id` u64 LE |
-| 81 | 32 | `terms.recipient` |
-| 113 | 32 | `terms.dest_token` |
+| 1 | 8 | `nonce` u64 LE (must be `0` when perpetual) |
+| 9 | 8 | `min_amount` u64 LE — commitment input only |
+| 17 | 16 | `min_out` u128 LE — commitment input only |
+| 33 | 32 | `bound_mint` |
+| 65 | 8 | `terms.dest_chain_id` u64 LE |
+| 73 | 32 | `terms.recipient` |
+| 105 | 32 | `terms.dest_token` |
 
-Bytes `0..41` are byte-identical to `execute_bridge`'s head, and both parsers read it through one
+Bytes `0..33` are byte-identical to `execute_bridge`'s head, and both parsers read it through one
 `read_v2_head`, so the two can never disagree about what a flag byte means.
 
 ### `refund_foreign_bridge` accounts
@@ -550,7 +551,7 @@ otherwise); the payer is preferred in that order.
 
 Numbered to match `refund_foreign`, whose blocks 2, 3 and 5 this reuses verbatim:
 
-1. Parse the fixed 145-byte payload.
+1. Parse the fixed 137-byte payload.
 2. Account header; require `funder` or `executor` to sign.
 3. Resolve the source path and read the **recovered** mint off the source ATA (independent of
    `bound_mint`).
@@ -591,9 +592,9 @@ Custom errors (`ProgramError::Custom(N)`):
 | `17` | `DuplicateTransferDestination` | `execute`: the same destination appears twice in the transfer-check list  |
 | `18` | `SignerNotWritable`            | `refund_foreign` / `refund_foreign_bridge`: the eligible signer selected as SPL rent payer is not writable |
 | `19` | `InvalidBridgeFlags`           | `execute_bridge` / `refund_foreign_bridge`: unknown `flags` bit, or perpetual intent with a non-zero nonce |
-| `20` | `InvalidHintMask`              | `execute_bridge`: unknown `hint_mask` bit                                 |
-| `21` | `HintNotAllowed`               | `execute_bridge`: a hint was supplied for a term the carrier binds itself |
-| `22` | `MissingTermHint`              | `execute_bridge`: the carrier cannot bind a term and no hint supplied it  |
+| `20` | `InvalidHintMask`              | reserved: hint machinery removed (EXBE-615 stage 2); unreachable, never reassigned |
+| `21` | `HintNotAllowed`               | reserved: see 20                                                          |
+| `22` | `MissingTermHint`              | reserved: see 20                                                          |
 | `23` | `NoCarrierCpi`                 | `execute_bridge`: no CPI targets a registered carrier                     |
 | `24` | `MultipleCarrierCpis`          | `execute_bridge`: more than one CPI targets a registered carrier          |
 | `25` | `UnknownCarrierInstruction`    | `execute_bridge`: carrier data too short, or an undecoded discriminator   |
