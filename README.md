@@ -430,7 +430,7 @@ any admitted carrier at solve time.
 | --- | --- | --- | --- | --- |
 | `lifiIntents` | `LiFiRp8RM7nJUZyUYC9FPPpDr7sAy5XPfBN6ABzBgT7` | `open` (`e4dc9b47c7bd3c2d`) | chain, recipient, token | none |
 
-**lifiIntents** (`src/bridge/lifi_intents.rs`). The Borsh `StandardOrder` argument *is* the intent, so
+**lifiIntents** (`src/bridge/carriers/lifi_intents.rs`). The Borsh `StandardOrder` argument *is* the intent, so
 every term comes from the bytes and no external evidence is needed. Custody is
 `ATA(PDA(["order_context", keccak256(borsh(order))]), mint)`, recomputed here rather than trusted.
 

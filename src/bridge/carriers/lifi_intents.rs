@@ -279,7 +279,7 @@ mod tests {
     /// what makes these tests evidence: if the carrier changes its layout, the
     /// recapture fails here rather than on a funded bundle.
     const FIXTURE_OPEN: &[u8] =
-        include_bytes!("../../tests/fixtures/lifi_intents_open_sponsored.bin");
+        include_bytes!("../../../tests/fixtures/lifi_intents_open_sponsored.bin");
 
     fn fixture_open() -> Vec<u8> {
         FIXTURE_OPEN.to_vec()

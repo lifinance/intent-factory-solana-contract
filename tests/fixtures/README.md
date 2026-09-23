@@ -29,7 +29,7 @@ scripts/dump-settler.sh
 ```
 
 The script refuses to overwrite silently: a changed hash means the carrier shipped a new build, and
-the arm in `src/bridge/lifi_intents.rs` must be re-verified against it (offsets, account order,
+the arm in `src/bridge/carriers/lifi_intents.rs` must be re-verified against it (offsets, account order,
 `open` discriminator) before the fixture is updated.
 
 ## `lifi_intents_open_sponsored.bin`
@@ -39,7 +39,7 @@ USDC on Base, `fromAddress` an off-curve intent PDA, `svmSponsor` the executor. 
 byte-identical in shape to the mainnet `open` at slot 447542629
 (`5SB7LgJGifpAyAZBwhVwTAnbbSCnWTYNBFLHDvhxKvBVZKw8at4fHSkcc6bfgxF97Wew6rsKjePXobBTYSSHSYZh`).
 
-Used two ways: `src/bridge/lifi_intents.rs` decodes it directly in unit tests, and
+Used two ways: `src/bridge/carriers/lifi_intents.rs` decodes it directly in unit tests, and
 `helpers::OpenParams::captured` rebuilds orders from its oracle, settler and exclusive-solver
 context so the integration tests present the settler the shape it sees in production.
 

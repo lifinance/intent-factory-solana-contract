@@ -245,7 +245,7 @@ pub fn build_execute_instruction(
 // ============================================================================
 
 use intent_factory::bridge::commitment::{commit_v2, Terms};
-use intent_factory::bridge::lifi_intents::{
+use intent_factory::bridge::carriers::lifi_intents::{
     OPEN_DISCRIMINATOR, ORDER_CONTEXT_SEED, PROGRAM_ID as LIFI_INTENTS_PROGRAM_ID,
     SOLANA_ORIGIN_CHAIN_ID,
 };

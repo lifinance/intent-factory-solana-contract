@@ -4,7 +4,7 @@
 # The settler is an UPGRADEABLE program, so the bytes the execute_bridge suite
 # tests against can change without notice. A hash mismatch is not a failure to
 # paper over: it means the carrier shipped a new build, and the arm in
-# src/bridge/lifi_intents.rs must be re-verified against it — instruction
+# src/bridge/carriers/lifi_intents.rs must be re-verified against it — instruction
 # discriminator, order layout and account order — before the fixture moves.
 set -euo pipefail
 
@@ -28,7 +28,7 @@ settler ELF CHANGED
   onchain: $ACTUAL
 
 The deployed carrier is not the program the tests were written against. Before
-updating the fixture, re-verify src/bridge/lifi_intents.rs against the new build:
+updating the fixture, re-verify src/bridge/carriers/lifi_intents.rs against the new build:
   - the 'open' discriminator
   - the StandardOrder field offsets
   - the 11-account order, especially order_context (4) and custody (6)

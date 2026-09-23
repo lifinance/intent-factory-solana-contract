@@ -19,15 +19,18 @@
 //! free to route through any admitted carrier at solve time — the same latitude
 //! the EVM side has, with a stronger on-chain check than it can make.
 
+pub mod carriers;
 pub mod commitment;
 pub mod cpi_scan;
-pub mod lifi_intents;
 pub mod log;
 pub mod prefix;
 pub mod reader;
 
+pub use carriers::{is_registered_carrier, REGISTERED_CARRIERS};
+
 use pinocchio::{error::ProgramError, AccountView, Address};
 
+use crate::bridge::carriers::lifi_intents;
 use crate::bridge::commitment::PartialTerms;
 use crate::errors::IntentSolverError;
 
@@ -90,14 +93,6 @@ pub trait Arm {
         ctx: &BindCtx,
         inner_accounts: &[AccountView],
     ) -> Result<(usize, Address), ProgramError>;
-}
-
-/// Every carrier program this build can decode. `bind_accounts` refuses a batch
-/// unless exactly one CPI targets a member of this set.
-pub const REGISTERED_CARRIERS: &[Address] = &[lifi_intents::PROGRAM_ID];
-
-pub fn is_registered_carrier(program_id: &Address) -> bool {
-    REGISTERED_CARRIERS.iter().any(|id| id == program_id)
 }
 
 /// One decoded carrier instruction.
@@ -169,14 +164,6 @@ impl Carrier {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_registry_recognises_exactly_its_members() {
-        assert!(is_registered_carrier(&lifi_intents::PROGRAM_ID));
-        assert!(!is_registered_carrier(&Address::new_from_array([0u8; 32])));
-        assert!(!is_registered_carrier(&pinocchio_token::ID));
-        assert!(!is_registered_carrier(&pinocchio_system::ID));
-    }
 
     #[test]
     fn decode_refuses_an_unregistered_program() {
