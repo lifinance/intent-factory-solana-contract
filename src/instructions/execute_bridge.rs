@@ -24,9 +24,11 @@ use pinocchio::{
 
 use crate::bridge::commitment::{commit_v2, resolve_terms};
 use crate::bridge::cpi_scan::{bind_accounts, invoke_all, scan_framing};
+use crate::bridge::decode_carrier;
+use crate::bridge::facts::DecodeCtx;
 use crate::bridge::log::log_bytes;
+use crate::bridge::policy::{bind, BindCtx};
 use crate::bridge::prefix::parse_prefix;
-use crate::bridge::{BindCtx, Carrier};
 use crate::errors::IntentSolverError;
 use crate::helpers::{
     close_pda_ata, is_token_program_owned, read_spl_balance, sweep_pda_sol, verify_spl_source_ata,
@@ -102,8 +104,18 @@ pub fn execute_bridge(
         .get(carrier_block.data_start..carrier_block.data_end)
         .ok_or(IntentSolverError::InsufficientData)?;
 
-    // ---- 5. Decode the carrier instruction and bind it to this intent --------------------
-    let carrier = Carrier::decode(carrier_program, carrier_data)?;
+    // ---- 5. Decode the carrier instruction and bind its facts to this intent -------------
+    // The decoder owns shape and returns normalized facts; `bind` owns every
+    // comparison with the intent and runs the same way for every carrier.
+    let (facts, unbindable_mask) = decode_carrier(
+        carrier_program,
+        carrier_data,
+        carrier_accounts,
+        &DecodeCtx {
+            mint: &mint_pubkey,
+            from_program: from_program.address(),
+        },
+    )?;
     let ctx = BindCtx {
         executor: executor.address(),
         pda: pda.address(),
@@ -114,14 +126,10 @@ pub fn execute_bridge(
         min_out: prefix.min_out,
         now: Clock::get()?.unix_timestamp,
     };
-    carrier.policy(&ctx, carrier_accounts)?;
+    let bound = bind(&facts, &ctx, carrier_accounts)?;
 
     // ---- 6. Rebuild the commitment and verify the PDA ------------------------------------
-    let terms = resolve_terms(
-        carrier.partial_terms(),
-        carrier.unbindable_mask(),
-        &prefix.hints,
-    )?;
+    let terms = resolve_terms(bound.partial_terms(), unbindable_mask, &prefix.hints)?;
     let intent = commit_v2(
         program_id,
         funder.address(),
@@ -150,15 +158,14 @@ pub fn execute_bridge(
     let pda_signers = [Signer::from(&pda_seed_arr)];
 
     // ---- 7. Custody: the carrier's own account, re-derived from its bytes ----------------
-    // No header slot carries custody. The arm names the inner slot the carrier
-    // credits and proves the account there is the one its bytes derive, so the
-    // instruction snapshots that account directly — one fewer index on the wire
-    // and nothing the caller can point elsewhere.
-    let (custody_slot, expected_custody) = carrier.custody_account(&ctx, carrier_accounts)?;
+    // No header slot carries custody. The decoder derived the account the
+    // carrier credits and `bind` proved the slot holds it; re-reading the slot
+    // here ties the account snapshotted below to that proof — one fewer index
+    // on the wire and nothing the caller can point elsewhere.
     let custody = carrier_accounts
-        .get(custody_slot)
+        .get(bound.custody_slot)
         .ok_or(IntentSolverError::CarrierAccountMismatch)?;
-    if custody.address() != &expected_custody {
+    if custody.address() != &bound.expected_custody {
         return Err(IntentSolverError::CustodyAccountMismatch.into());
     }
 
@@ -213,7 +220,7 @@ pub fn execute_bridge(
     // What the carrier instruction declared it would pull is what custody must
     // have received. `min_amount` alone would let a route declare one amount and
     // move another; this ties the bytes that were bound to the value that moved.
-    if delta != carrier.amount() {
+    if delta != bound.input_amount {
         return Err(IntentSolverError::CustodyDeltaMismatch.into());
     }
 

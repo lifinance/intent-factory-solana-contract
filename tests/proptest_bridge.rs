@@ -9,12 +9,11 @@
 //! therefore gets the drift-proof pin variant 0 never could have: if the two ever
 //! disagree about which byte strings are a valid CPI section, this fails.
 
-use intent_factory::bridge::carriers::lifi_intents::LifiIntents;
+use intent_factory::bridge::carriers::lifi_intents::parse_order;
 use intent_factory::bridge::commitment::Terms;
 use intent_factory::bridge::commitment::{Hints, HINT_ALL, HINT_CHAIN, HINT_RECIPIENT, HINT_TOKEN};
 use intent_factory::bridge::cpi_scan::{read_overrides, scan_framing};
 use intent_factory::bridge::prefix::{parse_prefix, parse_refund_prefix, RefundBridgePrefix};
-use intent_factory::bridge::Arm;
 use intent_factory::constants::{MAX_ACC_PER_CPI, MAX_CPI_NB, MAX_OVERRIDE_PER_CPI};
 use intent_factory::parser_mirror::{parse_cpi_section, serialize_cpi_section, CpiSpec};
 use proptest::prelude::*;
@@ -243,7 +242,7 @@ proptest! {
     /// bundle rather than a clean refusal.
     #[test]
     fn lifi_open_decode_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
-        let _ = LifiIntents::decode(&bytes);
+        let _ = parse_order(&bytes);
     }
 
     /// Prefixing the real discriminator does not change that: the decoder still
@@ -254,6 +253,6 @@ proptest! {
     ) {
         let mut bytes = vec![0xe4, 0xdc, 0x9b, 0x47, 0xc7, 0xbd, 0x3c, 0x2d];
         bytes.extend_from_slice(&tail);
-        let _ = LifiIntents::decode(&bytes);
+        let _ = parse_order(&bytes);
     }
 }

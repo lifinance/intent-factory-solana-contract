@@ -403,16 +403,16 @@ an 8-byte nonce and a 16-byte output floor).
 ```
 
 Custody has no header slot. It is the carrier's own account inside its CPI slice (lifiIntents: inner
-account 6), which the arm re-derives from the carrier bytes and the program snapshots directly — one
+account 6), which the decoder re-derives from the carrier bytes and the program snapshots directly — one
 fewer account index on the wire, and nothing for a caller to point elsewhere.
 
 ### Flow
 
 Ordered so every refusal happens before value moves: parse prefix → account header → source path →
 **scan the whole CPI section without invoking** (framing, self-CPI, denylist, exact
-consumption, exactly one registered carrier) → decode the carrier instruction → bind it (`policy`) →
-resolve terms → recompute salt and hash → verify PDA → locate and verify the custody account in the
-carrier slice → pre-snapshot →
+consumption, exactly one registered carrier) → decode the carrier instruction into `CarrierFacts` →
+bind them (`policy::bind`: mint, floors, slots, custody) → resolve terms → recompute salt and hash →
+verify PDA → pre-snapshot the custody slot the bind proved →
 invoke every CPI → sweep (native source) → drain and delta checks, plus `delta == declared amount` →
 close the source ATA.
 
@@ -421,10 +421,15 @@ diagnostic it logs, because `InvalidPda` alone cannot tell an operator *which* t
 
 ### Carrier registry
 
-A carrier arm implements `src/bridge/mod.rs::Arm`: `decode`, `policy`, `partial_terms`, `amount`,
-`custody_account`, plus `UNBINDABLE_MASK`. The arm is selected by the program id of the single
-registered carrier CPI in the batch — the commitment names no carrier, so a bundle may route through
-any admitted carrier at solve time.
+A carrier decoder implements `src/bridge/facts.rs::CarrierDecoder`: one `decode` that returns
+`CarrierFacts` — the normalized delivery terms, input token and amount, promised output, the slots of
+its own account list the policy binds, the custody account re-derived from its bytes, and its refund
+and time words — plus `SETTLEMENT` and `UNBINDABLE_MASK`. The decoder owns shape only; every
+comparison with the intent lives in `src/bridge/policy.rs::bind` and runs identically for every
+carrier, so a second carrier is one decoder module and one registry line
+(`src/bridge/carriers/mod.rs`). The decoder is selected by the program id of the single registered
+carrier CPI in the batch — the commitment names no carrier, so a bundle may route through any
+admitted carrier at solve time.
 
 | Carrier | Program | Instruction | Binds | Unbindable |
 | --- | --- | --- | --- | --- |
@@ -434,13 +439,16 @@ any admitted carrier at solve time.
 every term comes from the bytes and no external evidence is needed. Custody is
 `ATA(PDA(["order_context", keccak256(borsh(order))]), mint)`, recomputed here rather than trusted.
 
-Checked: `user == pda`, `input.token == mint`, `origin_chain_id == 1151111081099710`,
-`outputs.len == 1`, empty `callback_data`, `input.amount >= min_amount`,
-`outputs[0].amount >= min_out` (a u256 word that must fit u128), `now < fill_deadline <= expires`, and the sponsor / user / source-ATA / mint / token-program account
-slots. **Not yet** checked on-chain: `input_oracle`, `outputs[0].oracle`, `outputs[0].settler` and the
+Refused by the decoder: `outputs.len != 1`, a non-empty `callback_data`, an output word that does not
+fit u128, `origin_chain_id != 1151111081099710`, and an order whose `user` or `order_context`
+contradicts its own account list. Bound by the policy: `input.token == mint`,
+`input.amount >= min_amount`, `outputs[0].amount >= min_out`, `now < fill_deadline <= expires`, the
+sponsor / user / source-ATA / mint / token-program slots against the executor, PDA and mint, the
+custody slot against the derived escrow ATA, and the refund recipient (`user`) against the PDA.
+**Not yet** checked on-chain: `input_oracle`, `outputs[0].oracle`, `outputs[0].settler` and the
 shape of `context`. They are kept out of the *commitment* for the reason above, but the settler does
 not validate them either — it only checks them for consistency with the attestation — so they must be
-pinned as arm constants. The solver pins them off-chain today; the on-chain pins are EXBE-607.
+pinned as decoder constants. The solver pins them off-chain today; the on-chain pins are EXBE-607.
 
 Layout verified byte-for-byte against a live mainnet `open` (slot 447542629) and a live sponsored
 PDA-source route; both captures are committed under `tests/fixtures/` (see its README). The

@@ -1,4 +1,4 @@
-//! The `lifiIntents` carrier arm: LiFi's own OIF `InputSettlerEscrow` on Solana.
+//! The `lifiIntents` carrier decoder: LiFi's own OIF `InputSettlerEscrow` on Solana.
 //!
 //! The carrier instruction is `open(order: StandardOrder)`, and its Borsh-encoded
 //! argument *is* the intent: source user, input mint and amount, destination chain,
@@ -8,10 +8,15 @@
 //!
 //! Custody is equally self-evident: every account the settler uses derives from
 //! `order_id = keccak256(borsh(order))`, so the escrow token account can be
-//! recomputed here from the same bytes and compared to the account the caller
-//! passed — proving where the value lands without reading a single account.
+//! recomputed here from the same bytes; `policy::bind` compares it to the account
+//! the caller passed — proving where the value lands without reading one.
 //!
-//! What this arm deliberately does *not* check: the oracle, settler and prover
+//! This module owns shape only: the walk, its refusals, the consistency of the
+//! order with the settler's own account list, and the custody derivation. Every
+//! comparison with the intent — mint, floors, the PDA in the debited slots, the
+//! executor as sponsor — is `policy::bind`'s, the same for every carrier.
+//!
+//! What this decoder deliberately does *not* check: the oracle, settler and prover
 //! pins inside the order. They are the carrier's internal plumbing rather than
 //! the user's intent, they are enforced by the settler itself, and hashing them
 //! into the deposit address would make the address carrier-specific. The solver
@@ -21,14 +26,15 @@
 //! (`5SB7LgJG…HSYZh`, slot 447542629) and a live sponsored PDA-source route; the
 //! captures live in the monorepo at `docs/solana-program/fixtures/lifiintents/`.
 
-use pinocchio::{error::ProgramError, AccountView, Address};
+use pinocchio::{error::ProgramError, Address};
 
-use crate::bridge::commitment::PartialTerms;
+use crate::bridge::facts::{
+    CarrierDecoder, CarrierFacts, DecodeCtx, InnerAccounts, Settlement, Slots,
+};
 use crate::bridge::reader::{
     assert_consumed, read_bytes32, read_len_prefixed, read_u128_le, read_u256_be_as_u128,
     read_u256_be_as_u64, read_u32_le,
 };
-use crate::bridge::{Arm, BindCtx};
 use crate::errors::IntentSolverError;
 use crate::helpers::{associated_token_address, read_address, read_u64_le};
 
@@ -88,181 +94,152 @@ pub fn order_id(inner_data: &[u8]) -> Result<[u8; 32], ProgramError> {
     Ok(solana_keccak_hasher::hashv(&[body]).to_bytes())
 }
 
-pub struct LifiIntents;
-
-impl Arm for LifiIntents {
-    const PROGRAM_ID: Address = PROGRAM_ID;
-    /// The order carries every term, so no hint is ever accepted.
-    const UNBINDABLE_MASK: u8 = 0;
-    type Decoded = OpenOrder;
-
-    /// Walks the Borsh `StandardOrder` at its verified offsets.
-    ///
-    /// Single-output only: a multi-output order would deliver to more than one
-    /// destination while the commitment can describe just one, so it is refused
-    /// rather than partially bound. A non-empty `callback_data` is refused for
-    /// the same reason — it is a destination call this intent never authorized.
-    fn decode(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
-        let discriminator = inner_data
-            .get(..8)
-            .ok_or(IntentSolverError::UnknownCarrierInstruction)?;
-        if discriminator != OPEN_DISCRIMINATOR {
-            return Err(IntentSolverError::UnknownCarrierInstruction.into());
-        }
-
-        let mut cursor = 8usize;
-        let user = read_address(inner_data, &mut cursor)?;
-        let _nonce = read_u128_le(inner_data, &mut cursor)?;
-        let origin_chain_id = read_u128_le(inner_data, &mut cursor)?;
-        let expires = read_u32_le(inner_data, &mut cursor)?;
-        let fill_deadline = read_u32_le(inner_data, &mut cursor)?;
-        let _input_oracle = read_address(inner_data, &mut cursor)?;
-        let input_token = read_address(inner_data, &mut cursor)?;
-        let input_amount = read_u64_le(inner_data, &mut cursor)?;
-
-        let outputs_len = read_u32_le(inner_data, &mut cursor)?;
-        if outputs_len != 1 {
-            return Err(IntentSolverError::MalformedCarrierData.into());
-        }
-
-        let _oracle = read_bytes32(inner_data, &mut cursor)?;
-        let _settler = read_bytes32(inner_data, &mut cursor)?;
-        let dest_chain_id = read_u256_be_as_u64(inner_data, &mut cursor)?;
-        let dest_token = read_bytes32(inner_data, &mut cursor)?;
-        let output_amount = read_u256_be_as_u128(inner_data, &mut cursor)?;
-        let recipient = read_bytes32(inner_data, &mut cursor)?;
-
-        let callback_data = read_len_prefixed(inner_data, &mut cursor)?;
-        if !callback_data.is_empty() {
-            return Err(IntentSolverError::MalformedCarrierData.into());
-        }
-        // The exclusive-solver context is the carrier's own scheduling data; it
-        // is walked so the parse stays exact, and otherwise ignored.
-        let _context = read_len_prefixed(inner_data, &mut cursor)?;
-
-        assert_consumed(cursor, inner_data.len())?;
-
-        Ok(OpenOrder {
-            user,
-            origin_chain_id,
-            expires,
-            fill_deadline,
-            input_token,
-            input_amount,
-            dest_chain_id,
-            dest_token,
-            output_amount,
-            recipient,
-            order_id: order_id(inner_data)?,
-        })
+/// Walks the Borsh `StandardOrder` at its verified offsets. Pure: no account
+/// access, no clock.
+///
+/// Single-output only: a multi-output order would deliver to more than one
+/// destination while the commitment can describe just one, so it is refused
+/// rather than partially bound. A non-empty `callback_data` is refused for
+/// the same reason — it is a destination call this intent never authorized.
+pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
+    let discriminator = inner_data
+        .get(..8)
+        .ok_or(IntentSolverError::UnknownCarrierInstruction)?;
+    if discriminator != OPEN_DISCRIMINATOR {
+        return Err(IntentSolverError::UnknownCarrierInstruction.into());
     }
 
-    /// Binds the decoded order to this execution.
+    let mut cursor = 8usize;
+    let user = read_address(inner_data, &mut cursor)?;
+    let _nonce = read_u128_le(inner_data, &mut cursor)?;
+    let origin_chain_id = read_u128_le(inner_data, &mut cursor)?;
+    let expires = read_u32_le(inner_data, &mut cursor)?;
+    let fill_deadline = read_u32_le(inner_data, &mut cursor)?;
+    let _input_oracle = read_address(inner_data, &mut cursor)?;
+    let input_token = read_address(inner_data, &mut cursor)?;
+    let input_amount = read_u64_le(inner_data, &mut cursor)?;
+
+    let outputs_len = read_u32_le(inner_data, &mut cursor)?;
+    if outputs_len != 1 {
+        return Err(IntentSolverError::MalformedCarrierData.into());
+    }
+
+    let _oracle = read_bytes32(inner_data, &mut cursor)?;
+    let _settler = read_bytes32(inner_data, &mut cursor)?;
+    let dest_chain_id = read_u256_be_as_u64(inner_data, &mut cursor)?;
+    let dest_token = read_bytes32(inner_data, &mut cursor)?;
+    let output_amount = read_u256_be_as_u128(inner_data, &mut cursor)?;
+    let recipient = read_bytes32(inner_data, &mut cursor)?;
+
+    let callback_data = read_len_prefixed(inner_data, &mut cursor)?;
+    if !callback_data.is_empty() {
+        return Err(IntentSolverError::MalformedCarrierData.into());
+    }
+    // The exclusive-solver context is the carrier's own scheduling data; it
+    // is walked so the parse stays exact, and otherwise ignored.
+    let _context = read_len_prefixed(inner_data, &mut cursor)?;
+
+    assert_consumed(cursor, inner_data.len())?;
+
+    Ok(OpenOrder {
+        user,
+        origin_chain_id,
+        expires,
+        fill_deadline,
+        input_token,
+        input_amount,
+        dest_chain_id,
+        dest_token,
+        output_amount,
+        recipient,
+        order_id: order_id(inner_data)?,
+    })
+}
+
+/// `order_context = PDA(["order_context", order_id])`, the per-order account the
+/// escrow token account belongs to.
+pub fn order_context(order_id: &[u8; 32]) -> Result<Address, ProgramError> {
+    let (order_context, _bump) =
+        Address::derive_program_address(&[ORDER_CONTEXT_SEED, order_id], &PROGRAM_ID)
+            .ok_or(IntentSolverError::CustodyAccountMismatch)?;
+    Ok(order_context)
+}
+
+pub struct LifiIntents;
+
+impl CarrierDecoder for LifiIntents {
+    const PROGRAM_ID: Address = PROGRAM_ID;
+    /// A filler decides whether to deliver; the order carries the refund user
+    /// and both deadlines.
+    const SETTLEMENT: Settlement = Settlement::Filled;
+    /// The order carries every term, so no hint is ever accepted.
+    const UNBINDABLE_MASK: u8 = 0;
+
+    /// Parses the order and checks it against the settler's own account list.
     ///
-    /// `sponsor == executor` matters beyond bookkeeping: the sponsor pays the
-    /// order's rent and is refunded it when the order finalises or refunds, so
-    /// letting it be any other account would hand a third party the executor's
-    /// lamports.
-    fn policy(
-        order: &OpenOrder,
-        ctx: &BindCtx,
-        inner_accounts: &[AccountView],
-    ) -> Result<(), ProgramError> {
-        if inner_accounts.len() != OPEN_INNER_ACCOUNTS {
+    /// The order must name, as its `user`, the account the settler debits, and
+    /// its `order_context` slot must hold the PDA its own bytes derive; bytes
+    /// that contradict the account list they ship with are refused here. Which
+    /// account those slots must be for *this intent* is `policy::bind`'s call.
+    ///
+    /// Custody is the canonical ATA of `order_context` for the verified source
+    /// mint — deriving it here rather than trusting the account the caller
+    /// placed in the CPI is what makes "the funds went to this carrier's
+    /// escrow for this exact order" a fact the program establishes on its own.
+    fn decode<A: InnerAccounts + ?Sized>(
+        inner_data: &[u8],
+        inner_accounts: &A,
+        ctx: &DecodeCtx,
+    ) -> Result<CarrierFacts, ProgramError> {
+        let order = parse_order(inner_data)?;
+
+        if inner_accounts.count() != OPEN_INNER_ACCOUNTS {
             return Err(IntentSolverError::CarrierAccountMismatch.into());
         }
-
-        // The order must spend THIS intent's funds, from this intent's mint, on
-        // this chain.
-        if &order.user != ctx.pda {
-            return Err(IntentSolverError::CarrierDataMismatch.into());
-        }
-        if &order.input_token != ctx.mint {
-            return Err(IntentSolverError::CarrierDataMismatch.into());
-        }
+        // This decoder understands orders for the Solana deployment of the
+        // settler only.
         if order.origin_chain_id != SOLANA_ORIGIN_CHAIN_ID {
             return Err(IntentSolverError::CarrierDataMismatch.into());
         }
 
-        // The carrier must receive at least what the intent committed to.
-        if order.input_amount < ctx.min_amount {
-            return Err(IntentSolverError::BridgeAmountBelowMin.into());
+        let slot = |index: usize| {
+            inner_accounts
+                .address_at(index)
+                .ok_or(IntentSolverError::CarrierAccountMismatch)
+        };
+        if slot(acc::USER)? != &order.user {
+            return Err(IntentSolverError::CarrierDataMismatch.into());
         }
-        // ...and must promise the depositor at least the committed destination
-        // output. Together the two floors bind both legs: what the carrier takes
-        // here and what it owes there.
-        if order.output_amount < ctx.min_out {
-            return Err(IntentSolverError::BridgeOutputBelowMin.into());
-        }
-
-        // An order whose fill window has closed can only ever be refunded, so
-        // opening one would strand the deposit for the refund delay.
-        if ctx.now >= i64::from(order.fill_deadline) {
-            return Err(IntentSolverError::BridgeDeadlineExpired.into());
-        }
-        // The settler requires `fill_deadline <= expires`; refuse before paying
-        // for a CPI that cannot succeed.
-        if order.fill_deadline > order.expires {
-            return Err(IntentSolverError::BridgeDeadlineOrder.into());
-        }
-
-        let pda_ata = ctx
-            .pda_ata
-            .ok_or(IntentSolverError::CarrierAccountMismatch)?;
-        let slot = |i: usize| inner_accounts[i].address();
-        if slot(acc::SPONSOR) != ctx.executor
-            || slot(acc::USER) != ctx.pda
-            || slot(acc::USER_TOKEN) != pda_ata
-            || slot(acc::MINT) != ctx.mint
-            || slot(acc::TOKEN_PROGRAM) != ctx.from_program
-        {
+        let order_context = order_context(&order.order_id)?;
+        if slot(acc::ORDER_CONTEXT)? != &order_context {
             return Err(IntentSolverError::CarrierAccountMismatch.into());
         }
+        let expected_custody =
+            associated_token_address(&order_context, ctx.mint, ctx.from_program)?;
 
-        Ok(())
-    }
-
-    fn partial_terms(order: &OpenOrder) -> PartialTerms {
-        PartialTerms {
-            dest_chain_id: Some(order.dest_chain_id),
-            recipient: Some(order.recipient),
-            dest_token: Some(order.dest_token),
-        }
-    }
-
-    fn amount(order: &OpenOrder) -> u64 {
-        order.input_amount
-    }
-
-    /// Recomputes the escrow token account from the order bytes.
-    ///
-    /// `order_context = PDA(["order_context", order_id])` and the custody account
-    /// is its canonical ATA for the source mint. Deriving both here — rather than
-    /// trusting the account the caller placed in the CPI — is what makes "the
-    /// funds went to this carrier's escrow for this exact order" a fact the
-    /// program establishes on its own.
-    ///
-    /// Returns the inner slot the instruction snapshots, so no header account
-    /// carries what the carrier's own account list already does.
-    fn custody_account(
-        order: &OpenOrder,
-        ctx: &BindCtx,
-        inner_accounts: &[AccountView],
-    ) -> Result<(usize, Address), ProgramError> {
-        let (order_context, _bump) =
-            Address::derive_program_address(&[ORDER_CONTEXT_SEED, &order.order_id], &PROGRAM_ID)
-                .ok_or(IntentSolverError::CustodyAccountMismatch)?;
-
-        if inner_accounts[acc::ORDER_CONTEXT].address() != &order_context {
-            return Err(IntentSolverError::CarrierAccountMismatch.into());
-        }
-
-        let custody = associated_token_address(&order_context, ctx.mint, ctx.from_program)?;
-        if inner_accounts[acc::CUSTODY].address() != &custody {
-            return Err(IntentSolverError::CustodyAccountMismatch.into());
-        }
-
-        Ok((acc::CUSTODY, custody))
+        Ok(CarrierFacts {
+            settlement: Self::SETTLEMENT,
+            input_token: order.input_token,
+            input_amount: order.input_amount,
+            dest_chain_id: order.dest_chain_id,
+            recipient: order.recipient,
+            dest_token: order.dest_token,
+            output_amount: order.output_amount,
+            destination_call: false,
+            slots: Slots {
+                funds_source: acc::USER,
+                source_ata: acc::USER_TOKEN,
+                mint: Some(acc::MINT),
+                token_program: Some(acc::TOKEN_PROGRAM),
+                rent_payer: Some(acc::SPONSOR),
+                custody: acc::CUSTODY,
+            },
+            inner_account_count: OPEN_INNER_ACCOUNTS,
+            expected_custody,
+            refund_recipient: order.user,
+            fill_deadline: u64::from(order.fill_deadline),
+            refund_after: u64::from(order.expires),
+        })
     }
 }
 
@@ -295,7 +272,7 @@ mod tests {
 
     #[test]
     fn decodes_the_captured_order() {
-        let order = LifiIntents::decode(FIXTURE_OPEN).unwrap();
+        let order = parse_order(FIXTURE_OPEN).unwrap();
 
         assert_eq!(order.origin_chain_id, SOLANA_ORIGIN_CHAIN_ID);
         assert_eq!(order.input_amount, 19_950_000);
@@ -331,11 +308,11 @@ mod tests {
         let mut data = fixture_open();
         data[0] ^= 0xFF;
         assert_eq!(
-            LifiIntents::decode(&data).unwrap_err(),
+            parse_order(&data).unwrap_err(),
             IntentSolverError::UnknownCarrierInstruction.into()
         );
         assert_eq!(
-            LifiIntents::decode(&data[..4]).unwrap_err(),
+            parse_order(&data[..4]).unwrap_err(),
             IntentSolverError::UnknownCarrierInstruction.into()
         );
     }
@@ -345,7 +322,7 @@ mod tests {
         let mut data = fixture_open();
         data[152..156].copy_from_slice(&2u32.to_le_bytes());
         assert_eq!(
-            LifiIntents::decode(&data).unwrap_err(),
+            parse_order(&data).unwrap_err(),
             IntentSolverError::MalformedCarrierData.into()
         );
     }
@@ -360,7 +337,7 @@ mod tests {
         tampered.push(0xAB);
         tampered.extend_from_slice(&0u32.to_le_bytes());
         assert_eq!(
-            LifiIntents::decode(&tampered).unwrap_err(),
+            parse_order(&tampered).unwrap_err(),
             IntentSolverError::MalformedCarrierData.into()
         );
     }
@@ -370,13 +347,13 @@ mod tests {
         let mut trailing = fixture_open();
         trailing.push(0);
         assert_eq!(
-            LifiIntents::decode(&trailing).unwrap_err(),
+            parse_order(&trailing).unwrap_err(),
             IntentSolverError::MalformedCarrierData.into()
         );
 
         let data = fixture_open();
         for width in 8..data.len() {
-            assert!(LifiIntents::decode(&data[..width]).is_err());
+            assert!(parse_order(&data[..width]).is_err());
         }
     }
 
@@ -386,7 +363,7 @@ mod tests {
         // outputs[0] starts at 156; chain_id is the third 32-byte word.
         data[156 + 64] = 1;
         assert_eq!(
-            LifiIntents::decode(&data).unwrap_err(),
+            parse_order(&data).unwrap_err(),
             IntentSolverError::MalformedCarrierData.into()
         );
     }
@@ -397,7 +374,7 @@ mod tests {
         // outputs[0] starts at 156; amount is the fifth 32-byte word, at 284.
         data[284 + 15] = 1;
         assert_eq!(
-            LifiIntents::decode(&data).unwrap_err(),
+            parse_order(&data).unwrap_err(),
             IntentSolverError::MalformedCarrierData.into()
         );
     }
@@ -407,5 +384,123 @@ mod tests {
         let data = fixture_open();
         let expected = solana_keccak_hasher::hashv(&[&data[8..]]).to_bytes();
         assert_eq!(order_id(&data).unwrap(), expected);
+    }
+
+    fn fixture_mint() -> Address {
+        Address::new_from_array(FIXTURE_OPEN[112..144].try_into().unwrap())
+    }
+
+    fn filler(byte: u8) -> Address {
+        Address::new_from_array([byte; 32])
+    }
+
+    /// The eleven `open` accounts as the settler expects them for `data`.
+    fn accounts_for(data: &[u8], mint: &Address, token_program: &Address) -> [Address; 11] {
+        let user = Address::new_from_array(data[8..40].try_into().unwrap());
+        let order_context = order_context(&order_id(data).unwrap()).unwrap();
+        let custody = associated_token_address(&order_context, mint, token_program).unwrap();
+        [
+            filler(0xB0),
+            user,
+            filler(0xB2),
+            filler(0xB3),
+            order_context,
+            filler(0xB5),
+            custody,
+            *mint,
+            *token_program,
+            filler(0xB9),
+            filler(0xBA),
+        ]
+    }
+
+    fn decode_with(
+        data: &[u8],
+        accounts: &[Address],
+        mint: &Address,
+    ) -> Result<CarrierFacts, ProgramError> {
+        let ctx = DecodeCtx {
+            mint,
+            from_program: &pinocchio_token::ID,
+        };
+        LifiIntents::decode(data, accounts, &ctx)
+    }
+
+    #[test]
+    fn decode_refuses_a_wrong_account_count() {
+        let mint = fixture_mint();
+        let accounts = accounts_for(FIXTURE_OPEN, &mint, &pinocchio_token::ID);
+        assert!(decode_with(FIXTURE_OPEN, &accounts[..], &mint).is_ok());
+        assert_eq!(
+            decode_with(FIXTURE_OPEN, &accounts[..10], &mint).unwrap_err(),
+            IntentSolverError::CarrierAccountMismatch.into()
+        );
+    }
+
+    #[test]
+    fn decode_refuses_a_foreign_origin() {
+        let mint = fixture_mint();
+        let accounts = accounts_for(FIXTURE_OPEN, &mint, &pinocchio_token::ID);
+        let mut data = fixture_open();
+        // `origin_chain_id` is the u128 at 56..72.
+        data[56..72].copy_from_slice(&1u128.to_le_bytes());
+        assert_eq!(
+            decode_with(&data, &accounts[..], &mint).unwrap_err(),
+            IntentSolverError::CarrierDataMismatch.into()
+        );
+    }
+
+    /// The order's `user` word disagrees with the account the settler debits:
+    /// the carrier contradicts itself, refused before any slot is compared
+    /// with the intent.
+    #[test]
+    fn decode_refuses_a_user_that_contradicts_its_account_list() {
+        let mint = fixture_mint();
+        let accounts = accounts_for(FIXTURE_OPEN, &mint, &pinocchio_token::ID);
+        let mut data = fixture_open();
+        data[8..40].copy_from_slice(&[0xEE; 32]);
+        assert_eq!(
+            decode_with(&data, &accounts[..], &mint).unwrap_err(),
+            IntentSolverError::CarrierDataMismatch.into()
+        );
+    }
+
+    #[test]
+    fn decode_refuses_a_misplaced_order_context() {
+        let mint = fixture_mint();
+        let mut accounts = accounts_for(FIXTURE_OPEN, &mint, &pinocchio_token::ID);
+        accounts[acc::ORDER_CONTEXT] = filler(0xEE);
+        assert_eq!(
+            decode_with(FIXTURE_OPEN, &accounts[..], &mint).unwrap_err(),
+            IntentSolverError::CarrierAccountMismatch.into()
+        );
+    }
+
+    /// Custody follows the verified source mint, not the decoded token word,
+    /// and the custody slot itself is not read here — that comparison is the
+    /// policy's, after the mint has been bound.
+    #[test]
+    fn decode_derives_custody_from_the_source_mint() {
+        let mint = fixture_mint();
+        let other_mint = filler(0x42);
+        let mut accounts = accounts_for(FIXTURE_OPEN, &mint, &pinocchio_token::ID);
+        accounts[acc::CUSTODY] = filler(0xEE);
+        let order_context = order_context(&order_id(FIXTURE_OPEN).unwrap()).unwrap();
+
+        let facts = decode_with(FIXTURE_OPEN, &accounts[..], &mint).unwrap();
+        assert_eq!(
+            facts.expected_custody,
+            associated_token_address(&order_context, &mint, &pinocchio_token::ID).unwrap()
+        );
+
+        let facts = decode_with(FIXTURE_OPEN, &accounts[..], &other_mint).unwrap();
+        assert_eq!(
+            facts.expected_custody,
+            associated_token_address(&order_context, &other_mint, &pinocchio_token::ID).unwrap()
+        );
+        assert_eq!(
+            facts.input_token, mint,
+            "the decoded token word is reported unchanged"
+        );
     }
 }
