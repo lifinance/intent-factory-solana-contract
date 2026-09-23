@@ -442,10 +442,11 @@ every term comes from the bytes and no external evidence is needed. Custody is
 Refused by the decoder: `outputs.len != 1`, a non-empty `callback_data`, an output word that does not
 fit u128, `origin_chain_id != 1151111081099710`, and an order whose `user` or `order_context`
 contradicts its own account list. Bound by the policy: `input.token == mint`,
-`input.amount >= min_amount`, `outputs[0].amount >= min_out`, `now < fill_deadline <= expires`, the
+`input.amount >= min_amount`, `outputs[0].amount >= min_out`, the
 sponsor / user / source-ATA / mint / token-program slots against the executor, PDA and mint, the
-custody slot against the derived escrow ATA, and the refund recipient (`user`) against the PDA.
-**Not yet** checked on-chain: `input_oracle`, `outputs[0].oracle`, `outputs[0].settler` and the
+custody slot against the derived escrow ATA, and the refund recipient (`user`) against the PDA. The
+deadlines are the settler's: `fill_deadline` and `expires` are decoded and reported, never compared
+on-chain (EXBE-615). **Not yet** checked on-chain: `input_oracle`, `outputs[0].oracle`, `outputs[0].settler` and the
 shape of `context`. They are kept out of the *commitment* for the reason above, but the settler does
 not validate them either — it only checks them for consistency with the attestation — so they must be
 pinned as decoder constants. The solver pins them off-chain today; the on-chain pins are EXBE-607.
@@ -600,8 +601,8 @@ Custom errors (`ProgramError::Custom(N)`):
 | `27` | `CarrierDataMismatch`          | `execute_bridge`: decoded field contradicts the intent (source/mint/origin) |
 | `28` | `CarrierAccountMismatch`       | `execute_bridge`: a carrier CPI account slot is not the required account  |
 | `29` | `BridgeAmountBelowMin`         | `execute_bridge`: carrier receives less than the committed minimum        |
-| `30` | `BridgeDeadlineExpired`        | `execute_bridge`: the carrier's fill deadline has passed                  |
-| `31` | `BridgeDeadlineOrder`          | `execute_bridge`: fill deadline is after expiry                           |
+| `30` | `BridgeDeadlineExpired`        | reserved: deadline check removed (EXBE-615); unreachable, never reassigned |
+| `31` | `BridgeDeadlineOrder`          | reserved: deadline check removed (EXBE-615); unreachable, never reassigned |
 | `32` | `CustodyAccountMismatch`       | `execute_bridge`: the carrier's custody account is not the one derived from the route |
 | `33` | `CustodyDeltaMismatch`         | `execute_bridge`: custody received a different amount than declared       |
 | `34` | `BridgeOutputBelowMin`         | `execute_bridge`: the carrier promises less destination output than the committed minimum |

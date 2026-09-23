@@ -18,7 +18,6 @@
 use pinocchio::{
     cpi::{Seed, Signer},
     error::ProgramError,
-    sysvars::{clock::Clock, Sysvar},
     AccountView, Address, ProgramResult,
 };
 
@@ -124,7 +123,6 @@ pub fn execute_bridge(
         from_program: from_program.address(),
         min_amount: prefix.min_amount,
         min_out: prefix.min_out,
-        now: Clock::get()?.unix_timestamp,
     };
     let bound = bind(&facts, &ctx, carrier_accounts)?;
 

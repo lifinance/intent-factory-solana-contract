@@ -10,7 +10,7 @@ mod helpers;
 
 use helpers::*;
 use intent_factory::errors::IntentSolverError;
-use mollusk_svm::result::Check;
+use mollusk_svm::result::{Check, ProgramResult};
 use mollusk_svm::Mollusk;
 use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction};
@@ -542,20 +542,59 @@ fn refuses_an_output_amount_beyond_u128_on_the_wire() {
     scenario.expect_err(IntentSolverError::MalformedCarrierData);
 }
 
-#[test]
-fn refuses_an_order_whose_fill_window_has_closed() {
-    let mut scenario = Scenario::new();
-    scenario.clock = i64::from(CAPTURED_FILL_DEADLINE);
-    scenario.expect_err(IntentSolverError::BridgeDeadlineExpired);
+/// The settler's own refusals for the two deadline rules this program no longer
+/// applies (EXBE-615). Anchor error numbers from the fixture ELF, observed on
+/// 2026-09-23: `TimestampPassed` ("Fill or expiry has passed") and
+/// `FillDeadlineAfterExpiry` ("Fill deadline is after expiry").
+const SETTLER_TIMESTAMP_PASSED: u32 = 6017;
+const SETTLER_FILL_DEADLINE_AFTER_EXPIRY: u32 = 6014;
+
+/// Codes 30 and 31 are reserved since the program stopped reading deadlines
+/// (EXBE-615); neither may ever surface again.
+fn assert_not_a_reserved_deadline_code(result: &ProgramResult) {
+    for reserved in [
+        IntentSolverError::BridgeDeadlineExpired,
+        IntentSolverError::BridgeDeadlineOrder,
+    ] {
+        assert_ne!(
+            *result,
+            ProgramResult::Failure(ProgramError::Custom(reserved as u32))
+        );
+    }
 }
 
+/// The program reads no clock (EXBE-615): an order whose fill window has closed
+/// is forwarded and the settler applies its own window. The pinned outcome is
+/// the settler's `TimestampPassed`, observed against the fixture ELF; the CPI
+/// fails before any value moves.
 #[test]
-fn refuses_an_order_whose_deadlines_are_inverted() {
+fn forwards_an_order_whose_fill_window_has_closed_to_the_settler() {
+    let mut scenario = Scenario::new();
+    scenario.clock = i64::from(CAPTURED_FILL_DEADLINE) + 3600;
+    let (mollusk, ix, accounts, _, _) = scenario.build();
+    let result = mollusk.process_instruction(&ix, &accounts);
+    assert_not_a_reserved_deadline_code(&result.program_result);
+    assert_eq!(
+        result.program_result,
+        ProgramResult::Failure(ProgramError::Custom(SETTLER_TIMESTAMP_PASSED))
+    );
+}
+
+/// Likewise `fill_deadline > expires`: the program forwards it and the settler
+/// refuses it as `FillDeadlineAfterExpiry`.
+#[test]
+fn forwards_an_order_whose_deadlines_are_inverted_to_the_settler() {
     let mut scenario = Scenario::new();
     scenario.order_tweak = Some(Box::new(|params| {
         params.expires = params.fill_deadline - 1;
     }));
-    scenario.expect_err(IntentSolverError::BridgeDeadlineOrder);
+    let (mollusk, ix, accounts, _, _) = scenario.build();
+    let result = mollusk.process_instruction(&ix, &accounts);
+    assert_not_a_reserved_deadline_code(&result.program_result);
+    assert_eq!(
+        result.program_result,
+        ProgramResult::Failure(ProgramError::Custom(SETTLER_FILL_DEADLINE_AFTER_EXPIRY))
+    );
 }
 
 #[test]

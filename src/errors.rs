@@ -49,9 +49,11 @@ pub enum IntentSolverError {
     CarrierAccountMismatch = 28,
     /// The carrier receives less than the intent's committed minimum.
     BridgeAmountBelowMin = 29,
-    /// The carrier's fill deadline has already passed.
+    /// Reserved: the fill-deadline check was removed (EXBE-615, 2026-09-22).
+    /// Unreachable, kept so codes are never renumbered.
     BridgeDeadlineExpired = 30,
-    /// The carrier's fill deadline is after its expiry.
+    /// Reserved: the deadline-order check was removed (EXBE-615, 2026-09-22).
+    /// Unreachable, kept so codes are never renumbered.
     BridgeDeadlineOrder = 31,
     /// The custody account slot is not the account derived from the route.
     CustodyAccountMismatch = 32,

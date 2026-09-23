@@ -30,8 +30,6 @@ pub struct BindCtx<'a> {
     /// `dest_chain_id`. Compared against what the carrier promises: the program
     /// can observe nothing on the destination, so the promise is the leg it binds.
     pub min_out: u128,
-    /// `Clock::unix_timestamp` at execution.
-    pub now: i64,
 }
 
 /// What `bind` hands back to the instruction: the slot to snapshot, the address
@@ -88,16 +86,6 @@ pub fn bind<A: InnerAccounts + ?Sized>(
         return Err(IntentSolverError::BridgeOutputBelowMin.into());
     }
 
-    // An order whose fill window has closed can only ever be refunded, so
-    // opening one would strand the deposit for the refund delay; and a window
-    // that closes after its own expiry cannot be opened at all.
-    if u64::try_from(ctx.now).is_ok_and(|now| now >= facts.fill_deadline) {
-        return Err(IntentSolverError::BridgeDeadlineExpired.into());
-    }
-    if facts.fill_deadline > facts.refund_after {
-        return Err(IntentSolverError::BridgeDeadlineOrder.into());
-    }
-
     // The carrier's own account list must debit this intent's PDA and its ATA,
     // name this intent's mint and token program, and let the executor pay.
     let pda_ata = ctx
@@ -131,6 +119,10 @@ pub fn bind<A: InnerAccounts + ?Sized>(
     if slot(facts.slots.custody)? != &facts.expected_custody {
         return Err(IntentSolverError::CustodyAccountMismatch.into());
     }
+
+    // The time words are reported, not bound (EXBE-615): the settler enforces
+    // its own fill window and refund gate, and no two carriers share deadline
+    // semantics, so a generic rule here would have been carrier-shaped.
 
     // Under `Filled` a non-fill refunds the carrier's input to this recipient,
     // so it must be the vault the depositor's recovery path reads from.
@@ -233,7 +225,6 @@ mod tests {
                 from_program: &self.token_program,
                 min_amount: 100,
                 min_out: 1_000,
-                now: 100,
             }
         }
     }
@@ -312,26 +303,18 @@ mod tests {
         );
     }
 
+    /// The time words are facts the decoder reports, not rules the policy
+    /// applies (EXBE-615): the settler enforces its own window.
     #[test]
-    fn refuses_a_closed_fill_window() {
-        let fx = Fixture::new();
-        let mut ctx = fx.ctx();
-        ctx.now = 200;
-        assert_eq!(
-            err_of(bind(&facts(), &ctx, &accounts()[..])),
-            IntentSolverError::BridgeDeadlineExpired.into()
-        );
-    }
-
-    #[test]
-    fn refuses_inverted_deadlines() {
+    fn time_words_are_reported_not_bound() {
         let fx = Fixture::new();
         let mut f = facts();
-        f.refund_after = 199;
-        assert_eq!(
-            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
-            IntentSolverError::BridgeDeadlineOrder.into()
-        );
+        f.fill_deadline = 0;
+        f.refund_after = 0;
+        assert!(bind(&f, &fx.ctx(), &accounts()[..]).is_ok());
+        f.fill_deadline = 300;
+        f.refund_after = 200;
+        assert!(bind(&f, &fx.ctx(), &accounts()[..]).is_ok());
     }
 
     #[test]
