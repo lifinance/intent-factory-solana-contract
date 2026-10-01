@@ -117,11 +117,12 @@ transfer-check section is a single implicit slot rather than `8T` bytes of minim
 Account count:
 
 ```text
-N_accounts = 4 + I_spl + Σ_j acc_count_j
+N_accounts = 5 + Σ_j acc_count_j
 ```
 
-where `I_spl = 1` when the source is SPL. Custody is not a header slot — the program reads it from the
-carrier's own CPI slice, so it costs no extra account index.
+The header is always five accounts (executor, pda, funder, from_program, pda_ata): variant 3 is SPL-only.
+Custody is not a header slot — the program reads it from the carrier's own CPI slice, so it costs no extra
+account index.
 
 ### Measured: lifiIntents, 20 USDC Solana → Base
 

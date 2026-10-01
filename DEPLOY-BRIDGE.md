@@ -207,6 +207,26 @@ Deployed to mainnet in slot `449085899`, verified 2026-09-21. This is the live b
 The next larger build fits without an extend up to 126,808 bytes; beyond that the loader's
 10,240-byte extend minimum applies again.
 
+## Pending upgrade — `execute_bridge` SPL-only (2026-10-01)
+
+The current source removes the unreachable native-SOL source path from `execute_bridge` (variant 3): a
+`from_program` that is not SPL Token / Token-2022 is refused `WrongTokenProgram` at step 3, before the CPI
+section is read, and the header is a fixed five accounts. `refund_foreign_bridge`, the v1 instructions and
+`helpers.rs` are byte-identical to the previous build. **Wire-compatible** with the deployed bytes — same
+34-byte prefix, 137-byte refund payload, 189-byte preimage, same vectors — so there is no database
+precondition; the one observable change is that a native header fails `Custom(2)` at step 3 instead of
+`CarrierDataMismatch` after the CPI scan.
+
+| | |
+|---|---|
+| Bridge-only build | 112,920 bytes, sha256 `57916263b572c7915c3d31d2f7e46024ffaaf814b5afed75ef2fd74c5ae16257` |
+| Full build | 139,616 bytes, sha256 `6590ce9e1e9414d6071826d412a8ede4a8e43ba22978b4422b12b8bba5f850ef` |
+| Tests | 232 green on the full build (69 unit, 32 `execute_bridge`); 32/32 `execute_bridge` and 29/30 `refund_foreign_bridge` against the bridge-only ELF (the known variant-2 cross-version divergence) |
+| Extend needed | none |
+
+In-place upgrade of the live bridge program with the bridge-only artifact; dump and hash the first 112,920
+bytes against the table after deploying, and record slot, signature and hash here.
+
 ## Pending upgrade — EXBE-615: CarrierFacts split, no deadlines, hints and `amount_in` removed (2026-09-23)
 
 The bytes deployed above read a **43-byte** `execute_bridge` prefix with a `hint_mask`, a
@@ -314,7 +334,7 @@ bytes, sha256 `b3cf77b4…` (2026-09-23).
 Run the suites against the bridge-only ELF rather than trusting the feature flag:
 
 ```bash
-SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 30 pass
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 32 pass
 SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 29 pass, 1 known
 SBF_OUT_DIR=target/deploy-bridge cargo test --test execute                 # must FAIL
 ```

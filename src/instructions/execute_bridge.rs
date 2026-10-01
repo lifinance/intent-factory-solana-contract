@@ -1,8 +1,8 @@
 //! `execute_bridge` (variant 3): execute a cross-chain intent.
 //!
 //! The sibling of `execute` for intents whose value leaves the chain. It keeps
-//! that instruction's shape — same account header, same CPI framing, same drain
-//! and delta checks, same close — and replaces one thing: where `execute` reads
+//! that instruction's shape — a fixed account header, the same CPI framing, drain
+//! and delta checks and close — and replaces one thing: where `execute` reads
 //! the delivery terms from the instruction data, this one *recovers* them from
 //! the carrier instruction it is about to run, and re-derives the deposit address
 //! from them.
@@ -12,6 +12,11 @@
 //! program would send the value to a different chain, recipient or token than the
 //! depositor was promised, the recomputed address simply is not the account
 //! holding the funds, and the transaction fails `InvalidPda`.
+//!
+//! Variant 3 is SPL-only. A native-SOL v2 intent is never executed — its carrier
+//! would have to name an SPL mint, and there is no ATA to bind — so a System
+//! `from_program` is refused before the CPI section is read. Native SOL on a v2
+//! vault is recovered through `refund_foreign_bridge`.
 //!
 //! Numbered to match `execute.rs` block for block, so the two read side by side.
 
@@ -29,9 +34,7 @@ use crate::bridge::log::log_bytes;
 use crate::bridge::policy::{bind, BindCtx};
 use crate::bridge::prefix::parse_prefix;
 use crate::errors::IntentSolverError;
-use crate::helpers::{
-    close_pda_ata, is_token_program_owned, read_spl_balance, sweep_pda_sol, verify_spl_source_ata,
-};
+use crate::helpers::{close_pda_ata, read_spl_balance, verify_spl_source_ata};
 use crate::intent_hash::INTENT_PDA_SEED;
 
 pub fn execute_bridge(
@@ -42,7 +45,7 @@ pub fn execute_bridge(
     // ---- 1. Parse instruction data (bridge prefix; CPI blob follows) --------------------
     let (prefix, cpi_start) = parse_prefix(rest)?;
 
-    // ---- 2. Account list (executor, pda, funder, from_program, [pda_ata], CPIs) ----------
+    // ---- 2. Account list (executor, pda, funder, from_program, pda_ata, CPIs) ------------
     let mut idx = 0usize;
     let executor = accounts
         .get(idx)
@@ -65,22 +68,22 @@ pub fn execute_bridge(
         return Err(ProgramError::MissingRequiredSignature);
     }
 
-    // ---- 3. From-token path + mint for preimage (SOL vs SPL canonical ATA -> ta.mint) -----
-    let (from_is_spl, token_program_from, pda_ata, mint_pubkey) =
-        if from_program.address() == &pinocchio_system::ID {
-            (false, None, None, pinocchio_system::ID)
-        } else if from_program.address() == &pinocchio_token::ID
-            || from_program.address() == &pinocchio_token_2022::ID
-        {
-            let pa = accounts
-                .get(idx)
-                .ok_or(IntentSolverError::NotEnoughAccounts)?;
-            idx += 1;
-            let mint = verify_spl_source_ata(pda, from_program, pa)?;
-            (true, Some(from_program), Some(pa), mint)
-        } else {
-            return Err(IntentSolverError::WrongTokenProgram.into());
-        };
+    // ---- 3. From-token path: SPL only (canonical ATA -> ta.mint for the preimage) --------
+    // A native-SOL v2 intent is never executed — its carrier would have to name
+    // an SPL mint, and `bind` would have no ATA to bind — so a System
+    // `from_program` is refused here, before the CPI section is read, with the
+    // code the other instructions use for an unaccepted token program. Native
+    // SOL is recovered through `refund_foreign_bridge`.
+    if from_program.address() != &pinocchio_token::ID
+        && from_program.address() != &pinocchio_token_2022::ID
+    {
+        return Err(IntentSolverError::WrongTokenProgram.into());
+    }
+    let pda_ata = accounts
+        .get(idx)
+        .ok_or(IntentSolverError::NotEnoughAccounts)?;
+    idx += 1;
+    let mint_pubkey = verify_spl_source_ata(pda, from_program, pda_ata)?;
 
     // ---- 4. Scan the CPI section and locate the carrier ----------------------------------
     // Nothing is invoked yet: the carrier's bytes decide the deposit address, so
@@ -118,7 +121,7 @@ pub fn execute_bridge(
     let ctx = BindCtx {
         executor: executor.address(),
         pda: pda.address(),
-        pda_ata: pda_ata.map(|account| account.address()),
+        pda_ata: pda_ata.address(),
         mint: &mint_pubkey,
         from_program: from_program.address(),
         min_amount: prefix.min_amount,
@@ -167,9 +170,8 @@ pub fn execute_bridge(
 
     // ---- 8. Pre-snapshot the custody balance ---------------------------------------------
     // The escrow token account usually does not exist yet — the carrier creates
-    // it — so lamports and token balance are both captured and the post-balance
-    // decides which one the delta is measured in, exactly as `execute` does.
-    let pre_lamports = custody.lamports();
+    // it — so the pre-balance reads 0: `read_spl_balance` returns 0 for an empty
+    // or non-token account and parses only a token account.
     let pre_spl = read_spl_balance(custody)?;
 
     // ---- 9. Multi-CPI loop ----------------------------------------------------------------
@@ -182,32 +184,22 @@ pub fn execute_bridge(
         &pda_signers,
     )?;
 
-    // ---- 9b. Native-SOL source: sweep the PDA residual to the custody account -------------
-    // Only reachable on a native-SOL source, where custody is System-owned; a
-    // token custody account is never a sweep target.
-    if pda.lamports() != 0 && custody.owner() == &pinocchio_system::ID {
-        sweep_pda_sol(pda, custody, &pda_signers)?;
+    // ---- 10. Outcome checks: (a) source ATA empty, (b) PDA lamport-free, (c) delta -------
+    if read_spl_balance(pda_ata)? != 0 {
+        return Err(IntentSolverError::FromAtaNotEmpty.into());
     }
 
-    // ---- 10. Outcome checks: (a) source wallet empty, (b) custody delta -------------------
-    if from_is_spl {
-        let pa = pda_ata.ok_or(IntentSolverError::NotEnoughAccounts)?;
-        if read_spl_balance(pa)? != 0 {
-            return Err(IntentSolverError::FromAtaNotEmpty.into());
-        }
-    }
-
+    // The inherited drain invariant (README, "Known limitation"): dust on the PDA
+    // fails the execution rather than being left behind, and is swept through
+    // `refund_foreign_bridge`'s SOL path.
     if pda.lamports() != 0 {
         return Err(IntentSolverError::SolSourcePdaNotDrained.into());
     }
 
-    let delta = if is_token_program_owned(custody) {
-        read_spl_balance(custody)?.saturating_sub(pre_spl)
-    } else if custody.owner() == &pinocchio_system::ID {
-        custody.lamports().saturating_sub(pre_lamports)
-    } else {
-        0
-    };
+    // Custody is the carrier's token account, so the delta is its token balance;
+    // a slot that is still not a token account after the CPIs reads 0 and fails
+    // the checks below.
+    let delta = read_spl_balance(custody)?.saturating_sub(pre_spl);
 
     if delta < prefix.min_amount {
         return Err(IntentSolverError::MinAmountNotMet.into());
@@ -220,12 +212,8 @@ pub fn execute_bridge(
         return Err(IntentSolverError::CustodyDeltaMismatch.into());
     }
 
-    // ---- 11. Cleanup (close SPL ATA; for SOL, full lamports transferred in the route) -----
-    if from_is_spl {
-        let tp = token_program_from.ok_or(IntentSolverError::NotEnoughAccounts)?;
-        let pa = pda_ata.ok_or(IntentSolverError::NotEnoughAccounts)?;
-        close_pda_ata(pda, pa, executor, tp, &pda_signers)?;
-    }
+    // ---- 11. Cleanup: close the source ATA, rent to the executor --------------------------
+    close_pda_ata(pda, pda_ata, executor, from_program, &pda_signers)?;
 
     Ok(())
 }

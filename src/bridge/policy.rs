@@ -21,8 +21,8 @@ use crate::errors::IntentSolverError;
 pub struct BindCtx<'a> {
     pub executor: &'a Address,
     pub pda: &'a Address,
-    /// The intent's source ATA; `None` on the native-SOL source path.
-    pub pda_ata: Option<&'a Address>,
+    /// The intent's source ATA, proven canonical by `verify_spl_source_ata`.
+    pub pda_ata: &'a Address,
     pub mint: &'a Address,
     pub from_program: &'a Address,
     pub min_amount: u64,
@@ -77,15 +77,12 @@ pub fn bind<A: InnerAccounts + ?Sized>(
 
     // The carrier's own account list must debit this intent's PDA and its ATA,
     // name this intent's mint and token program, and let the executor pay.
-    let pda_ata = ctx
-        .pda_ata
-        .ok_or(IntentSolverError::CarrierAccountMismatch)?;
     let slot = |index: usize| {
         inner_accounts
             .address_at(index)
             .ok_or(IntentSolverError::CarrierAccountMismatch)
     };
-    if slot(facts.slots.funds_source)? != ctx.pda || slot(facts.slots.source_ata)? != pda_ata {
+    if slot(facts.slots.funds_source)? != ctx.pda || slot(facts.slots.source_ata)? != ctx.pda_ata {
         return Err(IntentSolverError::CarrierAccountMismatch.into());
     }
     if let Some(index) = facts.slots.mint {
@@ -209,7 +206,7 @@ mod tests {
             BindCtx {
                 executor: &self.executor,
                 pda: &self.pda,
-                pda_ata: Some(&self.pda_ata),
+                pda_ata: &self.pda_ata,
                 mint: &self.mint,
                 from_program: &self.token_program,
                 min_amount: 100,
@@ -303,17 +300,6 @@ mod tests {
         f.fill_deadline = 300;
         f.refund_after = 200;
         assert!(bind(&f, &fx.ctx(), &accounts()[..]).is_ok());
-    }
-
-    #[test]
-    fn refuses_a_native_source() {
-        let fx = Fixture::new();
-        let mut ctx = fx.ctx();
-        ctx.pda_ata = None;
-        assert_eq!(
-            err_of(bind(&facts(), &ctx, &accounts()[..])),
-            IntentSolverError::CarrierAccountMismatch.into()
-        );
     }
 
     #[test]

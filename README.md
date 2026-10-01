@@ -398,14 +398,18 @@ bytes; the wire carries no hints.
 0 executor        signer
 1 pda             writable   the intent vault
 2 funder          readonly   hashed as the depositor identity
-3 from_program    readonly   System / SPL Token / Token-2022
-4 pda_ata         writable   SPL source only
+3 from_program    readonly   SPL Token / Token-2022
+4 pda_ata         writable   the intent's source ATA
 5.. CPI slices               each: callee program id, then its accounts
 ```
 
 Custody has no header slot. It is the carrier's own account inside its CPI slice (lifiIntents: inner
 account 6), which the decoder re-derives from the carrier bytes and the program snapshots directly — one
 fewer account index on the wire, and nothing for a caller to point elsewhere.
+
+Variant 3 is SPL-only: a System `from_program` is refused `WrongTokenProgram` at step 3, before the CPI
+section is read. Native SOL on a v2 vault is never executed and is recoverable through
+`refund_foreign_bridge`'s SOL path; bridging SOL means committing to wSOL.
 
 ### Flow
 
@@ -414,8 +418,7 @@ Ordered so every refusal happens before value moves: parse prefix → account he
 consumption, exactly one registered carrier) → decode the carrier instruction into `CarrierFacts` →
 bind them (`policy::bind`: mint, floors, slots, custody) → recompute salt and hash from the decoded terms →
 verify PDA → pre-snapshot the custody slot the bind proved →
-invoke every CPI → sweep (native source) → drain and delta checks, plus `delta == declared amount` →
-close the source ATA.
+invoke every CPI → drain and delta checks, plus `delta == declared amount` → close the source ATA.
 
 On a PDA mismatch the program emits the recomputed salt and hash via `sol_log_data` — the only
 diagnostic it logs, because `InvalidPda` alone cannot tell an operator *which* term diverged.
@@ -574,11 +577,11 @@ Custom errors (`ProgramError::Custom(N)`):
 | ---- | ------------------------------ | ------------------------------------------------------------------------- |
 | `0`  | `InvalidPda`                   | Derived PDA mismatch                                                      |
 | `1`  | `MinAmountNotMet`              | `execute`: destination delta below min                                    |
-| `2`  | `WrongTokenProgram`            | `from_program` is not System / SPL Token / SPL Token-2022                 |
+| `2`  | `WrongTokenProgram`            | `from_program` is not SPL Token / Token-2022 (`execute_bridge`), or not System / SPL Token / Token-2022 (`execute`, `refund`, `refund_foreign`, `refund_foreign_bridge`) |
 | `3`  | `InvalidTransferNb`            | `transfer_nb == 0` or `> 8`                                               |
 | `4`  | `InsufficientData`             | Truncated instruction data                                                |
 | `5`  | `NotEnoughAccounts`            | Account list too short                                                    |
-| `6`  | `FromAtaNotEmpty`              | `execute`: SPL source ATA not fully drained after CPIs                    |
+| `6`  | `FromAtaNotEmpty`              | `execute` / `execute_bridge`: SPL source ATA not fully drained after CPIs |
 | `7`  | `AtaDerivationFailed`          | Associated token address derivation failed                                |
 | `8`  | `InvalidCpiCount`              | `execute`: `cpi_count == 0` or `> 16`                                     |
 | `9`  | `InvalidCpiAccountSpec`        | `execute`: invalid CPI `acc_count` / `override_count` / override position |
@@ -586,7 +589,7 @@ Custom errors (`ProgramError::Custom(N)`):
 | `11` | `CpiProgramDenied`             | `execute`: inner CPI target is on denylist                                |
 | `12` | `InnerSignerNotAllowed`        | `execute`: unauthorized inner signer escalation                           |
 | `13` | `WritableEscalationNotAllowed` | `execute`: unauthorized writable escalation                               |
-| `14` | `SolSourcePdaNotDrained`       | `execute`: PDA lamports after CPIs (and sweep) not equal to `0`           |
+| `14` | `SolSourcePdaNotDrained`       | `execute` (after the sweep) / `execute_bridge` (no sweep): PDA lamports after CPIs not `0` |
 | `15` | `InvalidSourceAta`             | SPL source ATA is not canonical/valid for `(pda, mint, token_program)`    |
 | `16` | `InvalidDestinationAta`        | `refund` / `refund_foreign` / `refund_foreign_bridge`: destination ATA/mint mismatch for the hash-bound recovery account |
 | `17` | `DuplicateTransferDestination` | `execute`: the same destination appears twice in the transfer-check list  |
@@ -616,12 +619,15 @@ Non-custom Solana errors used:
 
 ---
 
-## Known limitation: dust griefing on `execute`
+## Known limitation: dust griefing on `execute` and `execute_bridge`
 
 `execute` is fail-closed on strict source-drain checks:
 
 - SOL source: PDA lamports must end at exactly `0`.
 - SPL source: source ATA token amount must end at exactly `0`.
+
+`execute_bridge` applies both invariants on its only (SPL) path and has no sweep step: dust on the PDA
+fails the execution and is recovered through `refund_foreign_bridge`'s SOL path.
 
 Because PDA/ATA addresses are deterministic and public, third parties can send dust to the source before `execute`, causing otherwise-valid execution to fail these invariants.
 

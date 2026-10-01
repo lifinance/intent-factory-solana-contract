@@ -782,3 +782,43 @@ fn refuses_an_unknown_flag_bit() {
     scenario.flags = 0x02;
     scenario.expect_err(IntentSolverError::InvalidBridgeFlags);
 }
+
+// ---------------------------------------------------------------------------
+// Source path: variant 3 is SPL-only
+// ---------------------------------------------------------------------------
+
+/// The header a native-SOL caller would build: `from_program = System`, no
+/// `pda_ata`, CPI slices from index 4. Refused at step 3, before the CPI
+/// section is scanned: the carrier data also carries a corrupted discriminator,
+/// which would have surfaced as `UnknownCarrierInstruction` had the source
+/// check let the header through.
+#[test]
+fn refuses_a_native_sol_source_header() {
+    let mut scenario = Scenario::new();
+    scenario.data_tweak = Some(Box::new(|data| data[0] ^= 0xFF));
+    let (mollusk, mut ix, accounts, _, _) = scenario.build();
+    ix.accounts[3] = AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false);
+    ix.accounts.remove(4);
+    mollusk.process_and_validate_instruction(
+        &ix,
+        &accounts,
+        &[Check::err(ProgramError::Custom(
+            IntentSolverError::WrongTokenProgram as u32,
+        ))],
+    );
+}
+
+/// Any other program in the slot is refused identically; the SPL layout is kept.
+#[test]
+fn refuses_a_from_program_that_is_not_a_token_program() {
+    let (mollusk, mut ix, accounts, _, _) = Scenario::new().build();
+    ix.accounts[3] =
+        AccountMeta::new_readonly(mollusk_svm_programs_token::associated_token::ID, false);
+    mollusk.process_and_validate_instruction(
+        &ix,
+        &accounts,
+        &[Check::err(ProgramError::Custom(
+            IntentSolverError::WrongTokenProgram as u32,
+        ))],
+    );
+}
