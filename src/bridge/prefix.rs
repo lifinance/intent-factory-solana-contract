@@ -2,10 +2,10 @@
 //!
 //! ```text
 //! execute_bridge (3):
-//!   flags u8 | nonce u64 | min_amount u64 | min_out u128 | cpi_count u8 | CPI blocks…
+//!   flags u8 | nonce u64 | min_in_rate u64 | min_out_rate u128 | cpi_count u8 | CPI blocks…
 //!
 //! refund_foreign_bridge (4):
-//!   flags u8 | nonce u64 | min_amount u64 | min_out u128 | bound_mint [32] | terms [72]
+//!   flags u8 | nonce u64 | min_in_rate u64 | min_out_rate u128 | bound_mint [32] | terms [72]
 //!                                                                (137 bytes, fixed)
 //! ```
 //!
@@ -15,10 +15,11 @@
 //! `execute_bridge`'s CPI blocks are framed exactly as `execute`'s, so a reader of
 //! one can read the other. Neither v2 encoding carries the salt: variant 3
 //! recomputes it from the carrier's own bytes, and variant 4 from the terms on
-//! the wire (see `commitment`). Neither carries the deposit amount either — it is
-//! not a commitment input — so variant 3's fixed prefix is 34 bytes after the
-//! variant byte: an 8-byte nonce and a 16-byte output floor where `execute` has
-//! a 32-byte salt and an 8-byte amount.
+//! the wire (see `commitment`). Neither carries the deposit amount either — the
+//! floors are rates of it, not amounts (see `ratio`) — so variant 3's fixed prefix
+//! is 34 bytes after the variant byte: an 8-byte nonce, an 8-byte input share and
+//! a 16-byte output rate where `execute` has a 32-byte salt, an 8-byte amount and
+//! per-destination minimums.
 
 use pinocchio::{error::ProgramError, Address};
 
@@ -29,12 +30,12 @@ use crate::errors::IntentSolverError;
 use crate::helpers::{read_address, read_u64_le};
 
 /// The fields both v2 instruction encodings open with, in the same order and at
-/// the same offsets: `flags u8 | nonce u64 | min_amount u64 | min_out u128`.
+/// the same offsets: `flags u8 | nonce u64 | min_in_rate u64 | min_out_rate u128`.
 pub struct V2Head {
     pub flags: u8,
     pub nonce: u64,
-    pub min_amount: u64,
-    pub min_out: u128,
+    pub min_in_rate: u64,
+    pub min_out_rate: u128,
 }
 
 /// Reads the 33-byte head shared by `execute_bridge` and `refund_foreign_bridge`.
@@ -51,8 +52,8 @@ pub fn read_v2_head(rest: &[u8], cursor: &mut usize) -> Result<V2Head, ProgramEr
     }
 
     let nonce = read_u64_le(rest, cursor)?;
-    let min_amount = read_u64_le(rest, cursor)?;
-    let min_out = read_u128_le(rest, cursor)?;
+    let min_in_rate = read_u64_le(rest, cursor)?;
+    let min_out_rate = read_u128_le(rest, cursor)?;
 
     // A perpetual intent does not hash its nonce, so a non-zero one would be an
     // unverifiable field on the wire — two encodings for one address. Pin it.
@@ -63,8 +64,8 @@ pub fn read_v2_head(rest: &[u8], cursor: &mut usize) -> Result<V2Head, ProgramEr
     Ok(V2Head {
         flags,
         nonce,
-        min_amount,
-        min_out,
+        min_in_rate,
+        min_out_rate,
     })
 }
 
@@ -72,8 +73,8 @@ pub fn read_v2_head(rest: &[u8], cursor: &mut usize) -> Result<V2Head, ProgramEr
 pub struct BridgePrefix {
     pub flags: u8,
     pub nonce: u64,
-    pub min_amount: u64,
-    pub min_out: u128,
+    pub min_in_rate: u64,
+    pub min_out_rate: u128,
     pub cpi_count: u8,
 }
 
@@ -107,8 +108,8 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
     let V2Head {
         flags,
         nonce,
-        min_amount,
-        min_out,
+        min_in_rate,
+        min_out_rate,
     } = read_v2_head(rest, &mut cursor)?;
 
     let cpi_count = read_u8(rest, &mut cursor)?;
@@ -120,8 +121,8 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
         BridgePrefix {
             flags,
             nonce,
-            min_amount,
-            min_out,
+            min_in_rate,
+            min_out_rate,
             cpi_count,
         },
         cursor,
@@ -140,14 +141,14 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
 /// `InvalidPda` with the funds untouched.
 ///
 /// That argument holds only while these fields feed nothing but the commitment.
-/// Do not reach for `terms`, `min_amount` or `min_out` anywhere else in the
-/// refund path.
+/// Do not reach for `terms`, `min_in_rate` or `min_out_rate` anywhere else in
+/// the refund path.
 #[derive(Clone, Copy, Debug)]
 pub struct RefundBridgePrefix {
     pub flags: u8,
     pub nonce: u64,
-    pub min_amount: u64,
-    pub min_out: u128,
+    pub min_in_rate: u64,
+    pub min_out_rate: u128,
     /// The intent's bound mint (the System program id for a SOL intent).
     /// Identifies the PDA; independent of the asset being recovered — v1's rule,
     /// unchanged.
@@ -179,8 +180,8 @@ pub fn parse_refund_prefix(rest: &[u8]) -> Result<RefundBridgePrefix, ProgramErr
     let V2Head {
         flags,
         nonce,
-        min_amount,
-        min_out,
+        min_in_rate,
+        min_out_rate,
     } = read_v2_head(rest, &mut cursor)?;
 
     let bound_mint = read_address(rest, &mut cursor)?;
@@ -196,8 +197,8 @@ pub fn parse_refund_prefix(rest: &[u8]) -> Result<RefundBridgePrefix, ProgramErr
     Ok(RefundBridgePrefix {
         flags,
         nonce,
-        min_amount,
-        min_out,
+        min_in_rate,
+        min_out_rate,
         bound_mint,
         terms,
     })
@@ -224,8 +225,8 @@ mod tests {
         assert_eq!(cursor, 34);
         assert_eq!(cursor, bytes.len());
         assert_eq!(prefix.nonce, 42);
-        assert_eq!(prefix.min_amount, 19_950_000);
-        assert_eq!(prefix.min_out, 19_932_910);
+        assert_eq!(prefix.min_in_rate, 19_950_000);
+        assert_eq!(prefix.min_out_rate, 19_932_910);
         assert_eq!(prefix.cpi_count, 2);
         assert_eq!(prefix.nonce_for_salt(), Some(42));
     }
@@ -305,8 +306,8 @@ mod tests {
 
         let prefix = parse_refund_prefix(&bytes).unwrap();
         assert_eq!(prefix.nonce, 42);
-        assert_eq!(prefix.min_amount, 19_950_000);
-        assert_eq!(prefix.min_out, 19_932_910);
+        assert_eq!(prefix.min_in_rate, 19_950_000);
+        assert_eq!(prefix.min_out_rate, 19_932_910);
         assert_eq!(prefix.bound_mint.as_array(), &[0x22; 32]);
         assert_eq!(prefix.terms, sample_terms());
         assert_eq!(prefix.nonce_for_salt(), Some(42));

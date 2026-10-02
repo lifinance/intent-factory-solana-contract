@@ -107,12 +107,12 @@ deposit amount, nor any term hint (EXBE-615 stage 2), so its data length is:
 execute_bridge_ix_data_len = 35 + Σ_j (4 + 2·V_j + D_j)
 ```
 
-- `35` = variant(1) + flags(1) + nonce(8) + min_amount(8) + min_out(16) + cpi_count(1)
+- `35` = variant(1) + flags(1) + nonce(8) + min_in_rate(8) + min_out_rate(16) + cpi_count(1)
 - per CPI `j`: `acc_count(1) + override_count(1) + 2·V_j + inner_data_len(2) + D_j`
 
 Compared with `execute` (`43 + 8T + …`), the fixed prefix is 8 bytes smaller at `T = 1`: the 32-byte
-salt and the 8-byte amount are replaced by an 8-byte nonce plus a 16-byte output floor, and the
-transfer-check section is a single implicit slot rather than `8T` bytes of minimums.
+salt and the 8-byte amount are replaced by an 8-byte nonce, an 8-byte input share and a 16-byte output
+rate, and the transfer-check section is a single implicit slot rather than `8T` bytes of minimums.
 
 Account count:
 
@@ -186,7 +186,7 @@ The only instruction here with a **constant** size — no transfer section, no C
 refund_foreign_bridge_ix_data_len = 138
 ```
 
-`variant(1) + flags(1) + nonce(8) + min_amount(8) + min_out(16) + bound_mint(32) + terms(72)`, where
+`variant(1) + flags(1) + nonce(8) + min_in_rate(8) + min_out_rate(16) + bound_mint(32) + terms(72)`, where
 `terms` is `dest_chain_id(8) + recipient(32) + dest_token(32)`.
 
 Against v1's `refund_foreign` at `74 + 40T`: 114 bytes at `T = 1`, 154 at `T = 2`. So v2 costs 24 bytes

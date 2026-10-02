@@ -13,6 +13,7 @@ use intent_factory::bridge::carriers::lifi_intents::parse_order;
 use intent_factory::bridge::commitment::Terms;
 use intent_factory::bridge::cpi_scan::{read_overrides, scan_framing};
 use intent_factory::bridge::prefix::{parse_prefix, parse_refund_prefix, RefundBridgePrefix};
+use intent_factory::bridge::ratio::{input_meets_rate, output_meets_rate, RATE_SCALE};
 use intent_factory::constants::{MAX_ACC_PER_CPI, MAX_CPI_NB, MAX_OVERRIDE_PER_CPI};
 use intent_factory::parser_mirror::{parse_cpi_section, serialize_cpi_section, CpiSpec};
 use proptest::prelude::*;
@@ -112,8 +113,8 @@ proptest! {
     fn bridge_prefix_roundtrips(
         perpetual in any::<bool>(),
         nonce in any::<u64>(),
-        min_amount in any::<u64>(),
-        min_out in any::<u128>(),
+        min_in_rate in any::<u64>(),
+        min_out_rate in any::<u128>(),
         cpi_count in 1u8..=MAX_CPI_NB,
     ) {
         let flags = u8::from(perpetual);
@@ -121,15 +122,15 @@ proptest! {
 
         let mut bytes = vec![flags];
         bytes.extend_from_slice(&nonce.to_le_bytes());
-        bytes.extend_from_slice(&min_amount.to_le_bytes());
-        bytes.extend_from_slice(&min_out.to_le_bytes());
+        bytes.extend_from_slice(&min_in_rate.to_le_bytes());
+        bytes.extend_from_slice(&min_out_rate.to_le_bytes());
         bytes.push(cpi_count);
 
         let (prefix, cursor) = parse_prefix(&bytes).unwrap();
         prop_assert_eq!(cursor, bytes.len());
         prop_assert_eq!(cursor, 34);
-        prop_assert_eq!(prefix.min_amount, min_amount);
-        prop_assert_eq!(prefix.min_out, min_out);
+        prop_assert_eq!(prefix.min_in_rate, min_in_rate);
+        prop_assert_eq!(prefix.min_out_rate, min_out_rate);
         prop_assert_eq!(prefix.cpi_count, cpi_count);
         prop_assert_eq!(prefix.is_perpetual(), perpetual);
         prop_assert_eq!(prefix.nonce_for_salt(), if perpetual { None } else { Some(nonce) });
@@ -168,8 +169,8 @@ proptest! {
     fn refund_prefix_roundtrips(
         perpetual in any::<bool>(),
         nonce in any::<u64>(),
-        min_amount in any::<u64>(),
-        min_out in any::<u128>(),
+        min_in_rate in any::<u64>(),
+        min_out_rate in any::<u128>(),
         bound_mint in prop::array::uniform32(any::<u8>()),
         dest_chain_id in any::<u64>(),
         recipient in prop::array::uniform32(any::<u8>()),
@@ -181,16 +182,16 @@ proptest! {
 
         let mut bytes = vec![flags];
         bytes.extend_from_slice(&nonce.to_le_bytes());
-        bytes.extend_from_slice(&min_amount.to_le_bytes());
-        bytes.extend_from_slice(&min_out.to_le_bytes());
+        bytes.extend_from_slice(&min_in_rate.to_le_bytes());
+        bytes.extend_from_slice(&min_out_rate.to_le_bytes());
         bytes.extend_from_slice(&bound_mint);
         bytes.extend_from_slice(&terms.encode());
         prop_assert_eq!(bytes.len(), RefundBridgePrefix::LEN);
         prop_assert_eq!(RefundBridgePrefix::LEN, 137);
 
         let prefix = parse_refund_prefix(&bytes).unwrap();
-        prop_assert_eq!(prefix.min_amount, min_amount);
-        prop_assert_eq!(prefix.min_out, min_out);
+        prop_assert_eq!(prefix.min_in_rate, min_in_rate);
+        prop_assert_eq!(prefix.min_out_rate, min_out_rate);
         prop_assert_eq!(prefix.bound_mint.as_array(), &bound_mint);
         prop_assert_eq!(prefix.terms, terms);
         prop_assert_eq!(prefix.is_perpetual(), perpetual);
@@ -229,5 +230,46 @@ proptest! {
         let mut bytes = vec![0xe4, 0xdc, 0x9b, 0x47, 0xc7, 0xbd, 0x3c, 0x2d];
         bytes.extend_from_slice(&tail);
         let _ = parse_order(&bytes);
+    }
+
+    /// The 192-bit output comparison agrees with plain `u128` arithmetic wherever
+    /// the latter cannot overflow; the limb KATs in `ratio` cover the rest.
+    #[test]
+    fn output_rate_compare_matches_u128_arithmetic(
+        output in 0u128..(1u128 << 64),
+        input in any::<u64>(),
+        rate in 0u128..(1u128 << 64),
+    ) {
+        let lhs = output * u128::from(RATE_SCALE);
+        let rhs = u128::from(input) * rate;
+        prop_assert_eq!(output_meets_rate(output, input, rate), lhs >= rhs);
+    }
+
+    /// A rate minted by floor division is exact at its reference for every
+    /// deposit below the scale: the reference input passes and one unit less
+    /// fails, so the mint-time rounding costs the depositor nothing.
+    #[test]
+    fn the_input_rate_is_exact_at_its_reference(
+        deposit in 1u64..RATE_SCALE,
+        reference_input in any::<u64>(),
+    ) {
+        let reference_input = reference_input % (deposit + 1);
+        let rate = (u128::from(reference_input) * u128::from(RATE_SCALE) / u128::from(deposit)) as u64;
+        prop_assert!(input_meets_rate(reference_input, deposit, rate));
+        if reference_input > 0 {
+            prop_assert!(!input_meets_rate(reference_input - 1, deposit, rate));
+        }
+    }
+
+    /// The same exactness for the output rate, for every carrier input below the
+    /// scale and every reference output whose scaled value fits `u128`.
+    #[test]
+    fn the_output_rate_is_exact_at_its_reference(
+        input in 1u64..RATE_SCALE,
+        reference_output in 1u128..(1u128 << 68),
+    ) {
+        let rate = reference_output * u128::from(RATE_SCALE) / u128::from(input);
+        prop_assert!(output_meets_rate(reference_output, input, rate));
+        prop_assert!(!output_meets_rate(reference_output - 1, input, rate));
     }
 }

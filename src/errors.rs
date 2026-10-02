@@ -48,7 +48,8 @@ pub enum IntentSolverError {
     CarrierDataMismatch = 27,
     /// A carrier CPI account slot is not the account the intent requires.
     CarrierAccountMismatch = 28,
-    /// The carrier receives less than the intent's committed minimum.
+    /// The carrier takes less than the committed share of the vault balance
+    /// (`min_in_rate`), or nothing at all.
     BridgeAmountBelowMin = 29,
     /// Reserved: the fill-deadline check was removed (EXBE-615, 2026-09-22).
     /// Unreachable, kept so codes are never renumbered.
@@ -60,8 +61,8 @@ pub enum IntentSolverError {
     CustodyAccountMismatch = 32,
     /// Custody received a different amount than the carrier instruction declared.
     CustodyDeltaMismatch = 33,
-    /// The carrier promises less destination output than the intent's committed
-    /// minimum (`min_out`).
+    /// The carrier promises less destination output per unit it takes than the
+    /// committed rate (`min_out_rate`).
     BridgeOutputBelowMin = 34,
 }
 

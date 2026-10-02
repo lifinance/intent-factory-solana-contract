@@ -10,7 +10,7 @@ mod helpers;
 
 use helpers::*;
 use intent_factory::errors::IntentSolverError;
-use mollusk_svm::result::{Check, ProgramResult};
+use mollusk_svm::result::{Check, InstructionResult, ProgramResult};
 use mollusk_svm::Mollusk;
 use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction};
@@ -34,8 +34,12 @@ struct Scenario {
     mint: Pubkey,
     token_program: Pubkey,
     amount_in: u64,
-    min_amount: u64,
-    min_out: u128,
+    /// The reference deposit the rates were minted against (`quote_time_source_amount`).
+    reference_deposit: u64,
+    /// The quote-time post-fee carrier input (`quote_time_post_fee_quote_amount`).
+    reference_input: u64,
+    /// The quote-time destination minimum (`destinationAmountMin`).
+    reference_output: u128,
     input_amount: u64,
     flags: u8,
     nonce: u64,
@@ -54,8 +58,8 @@ struct Scenario {
     wire_nonce: Option<u64>,
     /// Same, for the perpetual flag.
     wire_flags: Option<u8>,
-    /// Same, for the committed output floor.
-    wire_min_out: Option<u128>,
+    /// Same, for the committed output rate.
+    wire_min_out_rate: Option<u128>,
     /// Extra instruction-data bytes appended after the CPI section.
     data_tail: Vec<u8>,
     /// Appends another CPI block plus its accounts.
@@ -74,8 +78,9 @@ impl Scenario {
             mint: Pubkey::new_unique(),
             token_program,
             amount_in: AMOUNT_IN,
-            min_amount: AMOUNT_IN,
-            min_out: helpers::CAPTURED_OUTPUT_AMOUNT,
+            reference_deposit: AMOUNT_IN,
+            reference_input: AMOUNT_IN,
+            reference_output: helpers::CAPTURED_OUTPUT_AMOUNT,
             input_amount: AMOUNT_IN,
             flags: 0,
             nonce: 42,
@@ -86,11 +91,20 @@ impl Scenario {
             committed_terms: None,
             wire_nonce: None,
             wire_flags: None,
-            wire_min_out: None,
+            wire_min_out_rate: None,
             data_tail: Vec::new(),
             extra_cpi: None,
             drop_carrier: false,
         }
+    }
+
+    /// The committed rates, minted from the reference amounts exactly as the SDK does.
+    fn rates(&self) -> (u64, u128) {
+        commitment_rates(
+            self.reference_deposit,
+            self.reference_input,
+            self.reference_output,
+        )
     }
 
     fn order(&self) -> OpenParams {
@@ -110,6 +124,7 @@ impl Scenario {
         let terms = self.committed_terms.unwrap_or_else(|| {
             OpenParams::captured(Pubkey::default(), self.mint, self.input_amount).terms()
         });
+        let (min_in_rate, min_out_rate) = self.rates();
         derive_intent_pda_v2(
             &self.program_id,
             &self.funder,
@@ -121,8 +136,8 @@ impl Scenario {
             } else {
                 Some(self.nonce)
             },
-            self.min_amount,
-            self.min_out,
+            min_in_rate,
+            min_out_rate,
         )
     }
 
@@ -166,11 +181,12 @@ impl Scenario {
             cpi_accounts.extend(metas.clone());
         }
 
+        let (min_in_rate, min_out_rate) = self.rates();
         let mut data = execute_bridge_data(
             self.wire_flags.unwrap_or(self.flags),
             self.wire_nonce.unwrap_or(self.nonce),
-            self.min_amount,
-            self.wire_min_out.unwrap_or(self.min_out),
+            min_in_rate,
+            self.wire_min_out_rate.unwrap_or(min_out_rate),
             &cpi_blocks,
         );
         data.extend_from_slice(&self.data_tail);
@@ -343,7 +359,7 @@ fn execute_bridge_allows_a_fee_cpi_alongside_the_carrier() {
     const FEE: u64 = 50_000;
     let mut scenario = Scenario::new();
     scenario.input_amount = AMOUNT_IN - FEE;
-    scenario.min_amount = AMOUNT_IN - FEE;
+    scenario.reference_input = AMOUNT_IN - FEE;
 
     let fee_ata = Pubkey::new_unique();
     let pda = scenario.pda_placeholder();
@@ -434,9 +450,9 @@ fn a_different_nonce_derives_a_different_address() {
 /// wire derives a different address. One below, so the order's own promise still
 /// clears the wire floor and the failure is the derivation, not the policy.
 #[test]
-fn a_different_min_out_derives_a_different_address() {
+fn a_different_min_out_rate_derives_a_different_address() {
     let mut scenario = Scenario::new();
-    scenario.wire_min_out = Some(scenario.min_out - 1);
+    scenario.wire_min_out_rate = Some(scenario.rates().1 - 1);
     scenario.expect_err(IntentSolverError::InvalidPda);
 }
 
@@ -477,8 +493,10 @@ fn refuses_an_order_from_another_origin_chain() {
     scenario.expect_err(IntentSolverError::CarrierDataMismatch);
 }
 
+/// The first leg: at a committed share of 1 (reference input == reference
+/// deposit) the order must pull the whole vault; one unit short is refused.
 #[test]
-fn refuses_an_order_that_pulls_less_than_the_committed_minimum() {
+fn refuses_an_order_that_pulls_less_than_the_committed_share() {
     let mut scenario = Scenario::new();
     scenario.input_amount = AMOUNT_IN - 1;
     scenario.expect_err(IntentSolverError::BridgeAmountBelowMin);
@@ -495,8 +513,8 @@ fn refuses_an_order_that_promises_less_than_the_committed_output() {
     scenario.expect_err(IntentSolverError::BridgeOutputBelowMin);
 }
 
-/// `min_out` is a floor, not an equality: a route that promises more than the
-/// commitment executes, and the surplus is the depositor's.
+/// `min_out_rate` is a floor, not an equality: a route that promises more than
+/// the commitment executes, and the surplus is the depositor's.
 #[test]
 fn accepts_an_order_that_over_delivers() {
     let mut scenario = Scenario::new();
@@ -514,12 +532,12 @@ fn accepts_an_order_that_over_delivers() {
     assert_eq!(token_amount(&escrow.data), AMOUNT_IN);
 }
 
-/// A committed floor of zero is "no floor", exactly like `min_amount = 0`: the
-/// program refuses nothing that prepare is responsible for at mint.
+/// A committed output rate of zero is "no floor", exactly like a zero input
+/// share: the program refuses nothing that prepare is responsible for at mint.
 #[test]
-fn a_zero_output_floor_is_not_refused() {
+fn a_zero_output_rate_is_not_refused() {
     let mut scenario = Scenario::new();
-    scenario.min_out = 0;
+    scenario.reference_output = 0;
     let (mollusk, ix, accounts, _, _) = scenario.build();
     mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
 }
@@ -649,8 +667,8 @@ fn refuses_a_sponsor_that_is_not_the_executor() {
     let data = execute_bridge_data(
         0,
         scenario.nonce,
-        scenario.min_amount,
-        scenario.min_out,
+        scenario.rates().0,
+        scenario.rates().1,
         &[cpi_block(12, &[(1, 0b11), (2, 0b10)], &open_data)],
     );
     let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
@@ -821,4 +839,143 @@ fn refuses_a_from_program_that_is_not_a_token_program() {
             IntentSolverError::WrongTokenProgram as u32,
         ))],
     );
+}
+
+// ---------------------------------------------------------------------------
+// Proportional floors: the deposit sets the scale
+// ---------------------------------------------------------------------------
+
+/// The captured route's post-fee input. With `AMOUNT_IN` as the reference deposit
+/// it mints `min_in_rate = 0.9975 · 1e18` and
+/// `min_out_rate = floor(19_932_910 · 1e18 / 19_950_000)`.
+const REFERENCE_INPUT: u64 = AMOUNT_IN - 50_000;
+/// A deposit a quarter larger than the reference.
+const LARGER_DEPOSIT: u64 = 25_000_000;
+/// `ceil(25_000_000 · 0.9975)`: the least the carrier may pull from it.
+const PROPORTIONAL_PULL: u64 = 24_937_500;
+/// `ceil(24_937_500 · min_out_rate / 1e18)`: the least it may promise for that pull.
+const PROPORTIONAL_OUTPUT: u128 = 24_916_138;
+
+/// A vault funded above the reference, under the captured rates.
+fn larger_deposit() -> Scenario {
+    let mut scenario = Scenario::new();
+    scenario.reference_input = REFERENCE_INPUT;
+    scenario.amount_in = LARGER_DEPOSIT;
+    scenario
+}
+
+/// Appends LiFi's fee `TransferChecked` as a companion CPI so the vault drains
+/// exactly; returns the fee ATA the caller must add to the account set.
+fn add_fee_leg(scenario: &mut Scenario, fee: u64) -> Pubkey {
+    let fee_ata = Pubkey::new_unique();
+    let pda = scenario.pda_placeholder();
+    let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
+    // `TransferChecked`: amount, decimals; authority is the PDA at slice index 4.
+    let mut fee_data = vec![12u8];
+    fee_data.extend_from_slice(&fee.to_le_bytes());
+    fee_data.push(DECIMALS);
+    scenario.extra_cpi = Some((
+        cpi_block(5, &[(4, 0b10)], &fee_data),
+        vec![
+            AccountMeta::new_readonly(scenario.token_program, false),
+            AccountMeta::new(pda_ata, false),
+            AccountMeta::new_readonly(scenario.mint, false),
+            AccountMeta::new(fee_ata, false),
+            AccountMeta::new_readonly(pda, false),
+        ],
+    ));
+    fee_ata
+}
+
+fn account_in<'a>(result: &'a InstructionResult, key: &Pubkey) -> &'a Account {
+    result
+        .resulting_accounts
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, a)| a)
+        .expect("account in result")
+}
+
+/// The surplus-extraction attack: the vault holds more than the reference, the
+/// carrier pulls only the reference-level amount, and the rest would leave as
+/// "fees". The committed share refuses it before any CPI runs.
+#[test]
+fn a_larger_deposit_raises_the_input_floor() {
+    let mut scenario = larger_deposit();
+    scenario.input_amount = REFERENCE_INPUT;
+    scenario.expect_err(IntentSolverError::BridgeAmountBelowMin);
+}
+
+/// One unit under the proportional pull is still short.
+#[test]
+fn the_proportional_pull_is_exact() {
+    let mut scenario = larger_deposit();
+    scenario.input_amount = PROPORTIONAL_PULL - 1;
+    scenario.expect_err(IntentSolverError::BridgeAmountBelowMin);
+}
+
+/// The honest route for the larger deposit: the carrier pulls its share, the
+/// fee leg takes the rest so the vault drains, and the order promises the
+/// proportional output. Custody receives exactly the declared pull.
+#[test]
+fn a_larger_deposit_executes_with_a_proportional_pull() {
+    const FEE: u64 = LARGER_DEPOSIT - PROPORTIONAL_PULL;
+    let mut scenario = larger_deposit();
+    scenario.input_amount = PROPORTIONAL_PULL;
+    scenario.order_tweak = Some(Box::new(|params| {
+        params.outputs[0].amount = helpers::be_u256_u128(PROPORTIONAL_OUTPUT);
+    }));
+    let fee_ata = add_fee_leg(&mut scenario, FEE);
+
+    let (mollusk, ix, mut accounts, _, custody) = scenario.build();
+    accounts.push((
+        fee_ata,
+        token_account(
+            &Pubkey::new_unique(),
+            &scenario.mint,
+            0,
+            &scenario.token_program,
+        ),
+    ));
+    let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+    assert_eq!(
+        token_amount(&account_in(&result, &custody).data),
+        PROPORTIONAL_PULL
+    );
+    assert_eq!(token_amount(&account_in(&result, &fee_ata).data), FEE);
+}
+
+/// The second leg scales too: for the proportional pull, one unit under the
+/// proportional output — and the reference-level output in particular — is
+/// refused. No fee leg is needed: the refusal precedes every CPI.
+#[test]
+fn a_larger_deposit_raises_the_output_floor() {
+    for short in [PROPORTIONAL_OUTPUT - 1, helpers::CAPTURED_OUTPUT_AMOUNT] {
+        let mut scenario = larger_deposit();
+        scenario.input_amount = PROPORTIONAL_PULL;
+        scenario.order_tweak = Some(Box::new(move |params| {
+            params.outputs[0].amount = helpers::be_u256_u128(short);
+        }));
+        scenario.expect_err(IntentSolverError::BridgeOutputBelowMin);
+    }
+}
+
+/// A zero input share is "no floor" for the pull…
+#[test]
+fn a_zero_input_share_is_not_refused() {
+    let mut scenario = Scenario::new();
+    scenario.reference_input = 0;
+    scenario.reference_output = 0;
+    let (mollusk, ix, accounts, _, _) = scenario.build();
+    mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+}
+
+/// …but a zero pull is refused even then: an empty order binds nothing.
+#[test]
+fn refuses_a_zero_pull() {
+    let mut scenario = Scenario::new();
+    scenario.reference_input = 0;
+    scenario.reference_output = 0;
+    scenario.input_amount = 0;
+    scenario.expect_err(IntentSolverError::BridgeAmountBelowMin);
 }

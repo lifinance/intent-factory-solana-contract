@@ -31,6 +31,7 @@ pub mod facts;
 pub mod log;
 pub mod policy;
 pub mod prefix;
+pub mod ratio;
 pub mod reader;
 
 pub use carriers::{decode_carrier, is_registered_carrier, REGISTERED_CARRIERS};

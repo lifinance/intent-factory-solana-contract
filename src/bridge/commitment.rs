@@ -10,13 +10,15 @@
 //! terms = dest_chain_id(LE) ‖ recipient ‖ dest_token                    (72 bytes)
 //! salt  = sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE)])
 //! hash  = sha256("isv2" ‖ funder ‖ mint ‖ salt ‖ executor
-//!                ‖ 0x01 ‖ custody_slot ‖ min_amount(LE) ‖ min_out(LE, 16))
+//!                ‖ 0x01 ‖ custody_slot ‖ min_in_rate(LE) ‖ min_out_rate(LE, 16))
 //! ```
 //!
 //! The deposit amount is not a commitment field: two deposits by the same funder
-//! with identical terms, nonce and floors share an address, and uniqueness rests
-//! on the nonce. `min_amount` is the amount word the address carries — the least
-//! the carrier must take — and it is compared against the carrier's own bytes.
+//! with identical terms, nonce and rates share an address, and uniqueness rests
+//! on the nonce. The two rate words are fixed-point shares (see `ratio`): the
+//! share of the vault balance the carrier must take, and the output it must
+//! promise per unit it takes. `policy::bind` compares the carrier's own bytes
+//! against them in proportion to what the vault actually holds.
 //!
 //! `execute_bridge` never receives the salt: it decodes the carrier instruction,
 //! rebuilds the terms from the bytes it is about to execute, recomputes the salt,
@@ -125,24 +127,25 @@ pub fn salt_v2(funder: &Address, terms: &Terms, nonce: Option<u64>) -> [u8; 32] 
 }
 
 /// `sha256("isv2" ‖ funder ‖ mint ‖ salt ‖ executor ‖ 0x01
-/// ‖ custody_slot ‖ min_amount(LE) ‖ min_out(LE, 16))` — v1's field order with
-/// `transfer_nb = 1`, then the destination-output floor.
+/// ‖ custody_slot ‖ min_in_rate(LE) ‖ min_out_rate(LE, 16))` — v1's field order with
+/// `transfer_nb = 1`, then the two rates.
 ///
-/// The two floors are hash fields rather than salt fields on purpose. The salt
+/// The two rates are hash fields rather than salt fields on purpose. The salt
 /// is rebuilt from the carrier's decoded values, so it can only express
 /// equality; a floor is an inequality, so it travels in instruction data,
 /// enters the hash from there, and the policy compares the carrier's promise
-/// against it. `min_amount` is the least the carrier must take on this chain;
-/// `min_out` is the least it must promise to deliver, in raw units of the
-/// committed destination token.
+/// against it. `min_in_rate` is the share of the vault balance the carrier must
+/// take; `min_out_rate` is the destination output it must promise per raw unit
+/// it takes, in raw units of the committed destination token. Both are
+/// fixed-point over `ratio::RATE_SCALE`.
 pub fn hash_intent_v2(
     funder: &Address,
     mint: &Address,
     salt: &[u8; 32],
     executor: &Address,
     custody_slot: &Address,
-    min_amount: u64,
-    min_out: u128,
+    min_in_rate: u64,
+    min_out_rate: u128,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(PREIMAGE_DOMAIN_V2);
@@ -152,8 +155,8 @@ pub fn hash_intent_v2(
     hasher.update(executor.as_ref());
     hasher.update([BRIDGE_TRANSFER_NB]);
     hasher.update(custody_slot.as_ref());
-    hasher.update(min_amount.to_le_bytes());
-    hasher.update(min_out.to_le_bytes());
+    hasher.update(min_in_rate.to_le_bytes());
+    hasher.update(min_out_rate.to_le_bytes());
     hasher.finalize().into()
 }
 
@@ -196,8 +199,8 @@ pub fn commit_v2(
     terms: &Terms,
     nonce: Option<u64>,
     executor: &Address,
-    min_amount: u64,
-    min_out: u128,
+    min_in_rate: u64,
+    min_out_rate: u128,
 ) -> Result<IntentV2, ProgramError> {
     let salt = salt_v2(funder, terms, nonce);
     let hash = hash_intent_v2(
@@ -206,8 +209,8 @@ pub fn commit_v2(
         &salt,
         executor,
         custody_slot(program_id),
-        min_amount,
-        min_out,
+        min_in_rate,
+        min_out_rate,
     );
     let (address, bump) =
         Address::derive_program_address(&[INTENT_PDA_SEED, hash.as_ref()], program_id)
@@ -243,8 +246,8 @@ pub fn intent_preimage_v2(
     salt: &[u8; 32],
     executor: &Address,
     custody_slot: &Address,
-    min_amount: u64,
-    min_out: u128,
+    min_in_rate: u64,
+    min_out_rate: u128,
 ) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(PREIMAGE_DOMAIN_V2);
@@ -254,8 +257,8 @@ pub fn intent_preimage_v2(
     v.extend_from_slice(executor.as_ref());
     v.push(BRIDGE_TRANSFER_NB);
     v.extend_from_slice(custody_slot.as_ref());
-    v.extend_from_slice(&min_amount.to_le_bytes());
-    v.extend_from_slice(&min_out.to_le_bytes());
+    v.extend_from_slice(&min_in_rate.to_le_bytes());
+    v.extend_from_slice(&min_out_rate.to_le_bytes());
     v
 }
 
@@ -570,7 +573,7 @@ mod tests {
             5,
         );
         // domain(4) + funder(32) + mint(32) + salt(32) + executor(32)
-        // + transfer_nb(1) + custody(32) + min(8) + min_out(16)
+        // + transfer_nb(1) + custody(32) + min_in_rate(8) + min_out_rate(16)
         assert_eq!(pre.len(), 189);
         assert_eq!(&Sha256::digest(&pre)[..], &baseline_hash()[..]);
     }

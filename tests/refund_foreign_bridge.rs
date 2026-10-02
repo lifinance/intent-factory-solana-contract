@@ -21,8 +21,9 @@ use solana_program_error::ProgramError;
 use solana_pubkey::Pubkey;
 
 const AMOUNT_IN: u64 = 20_000_000;
-const MIN_AMOUNT: u64 = 19_950_000;
-const MIN_OUT: u128 = 19_932_910;
+/// The reference amounts the captured route's rates are minted from.
+const REFERENCE_INPUT: u64 = 19_950_000;
+const REFERENCE_OUTPUT: u128 = 19_932_910;
 const NONCE: u64 = 42;
 const RECOVERED: u64 = 1_234_567;
 const DECIMALS: u8 = 6;
@@ -58,10 +59,10 @@ struct Recovery {
     wire_flags: Option<u8>,
     nonce: u64,
     wire_nonce: Option<u64>,
-    min_amount: u64,
-    wire_min_amount: Option<u64>,
-    min_out: u128,
-    wire_min_out: Option<u128>,
+    min_in_rate: u64,
+    wire_min_in_rate: Option<u64>,
+    min_out_rate: u128,
+    wire_min_out_rate: Option<u128>,
     wire_bound_mint: Option<Pubkey>,
     signer: Signer,
     executor_writable: bool,
@@ -76,6 +77,8 @@ impl Recovery {
     fn spl() -> Self {
         let token_program = mollusk_svm_programs_token::token::ID;
         let bound_mint = Pubkey::new_unique();
+        let (min_in_rate, min_out_rate) =
+            commitment_rates(AMOUNT_IN, REFERENCE_INPUT, REFERENCE_OUTPUT);
         Self {
             program_id: Pubkey::new_unique(),
             executor: Pubkey::new_unique(),
@@ -90,10 +93,10 @@ impl Recovery {
             wire_flags: None,
             nonce: NONCE,
             wire_nonce: None,
-            min_amount: MIN_AMOUNT,
-            wire_min_amount: None,
-            min_out: MIN_OUT,
-            wire_min_out: None,
+            min_in_rate,
+            wire_min_in_rate: None,
+            min_out_rate,
+            wire_min_out_rate: None,
             wire_bound_mint: None,
             signer: Signer::Funder,
             executor_writable: true,
@@ -126,8 +129,8 @@ impl Recovery {
             } else {
                 Some(self.nonce)
             },
-            self.min_amount,
-            self.min_out,
+            self.min_in_rate,
+            self.min_out_rate,
         )
     }
 
@@ -135,8 +138,8 @@ impl Recovery {
         let mut data = refund_foreign_bridge_payload(
             self.wire_flags.unwrap_or(self.flags),
             self.wire_nonce.unwrap_or(self.nonce),
-            self.wire_min_amount.unwrap_or(self.min_amount),
-            self.wire_min_out.unwrap_or(self.min_out),
+            self.wire_min_in_rate.unwrap_or(self.min_in_rate),
+            self.wire_min_out_rate.unwrap_or(self.min_out_rate),
             &self.wire_bound_mint.unwrap_or(self.bound_mint),
             &self.wire_terms.unwrap_or(self.committed_terms),
         );
@@ -392,20 +395,20 @@ fn flipping_the_perpetual_flag_derives_a_different_address() {
     recovery.expect_err(IntentSolverError::InvalidPda);
 }
 
-/// `min_amount` is a pure hash input on this path — never enforced, always bound:
-/// there is no delivery here to measure it against.
+/// `min_in_rate` is a pure hash input on this path — never enforced, always
+/// bound: there is no delivery here to measure it against.
 #[test]
-fn a_different_min_amount_derives_a_different_address() {
+fn a_different_min_in_rate_derives_a_different_address() {
     let mut recovery = Recovery::spl();
-    recovery.wire_min_amount = Some(MIN_AMOUNT + 1);
+    recovery.wire_min_in_rate = Some(recovery.min_in_rate + 1);
     recovery.expect_err(IntentSolverError::InvalidPda);
 }
 
-/// And `min_out`, for the same reason: the refund path measures no delivery.
+/// And `min_out_rate`, for the same reason: the refund path measures no delivery.
 #[test]
-fn a_different_min_out_derives_a_different_address() {
+fn a_different_min_out_rate_derives_a_different_address() {
     let mut recovery = Recovery::spl();
-    recovery.wire_min_out = Some(MIN_OUT + 1);
+    recovery.wire_min_out_rate = Some(recovery.min_out_rate + 1);
     recovery.expect_err(IntentSolverError::InvalidPda);
 }
 

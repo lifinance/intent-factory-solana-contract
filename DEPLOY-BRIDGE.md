@@ -207,6 +207,29 @@ Deployed to mainnet in slot `449085899`, verified 2026-09-21. This is the live b
 The next larger build fits without an extend up to 126,808 bytes; beyond that the loader's
 10,240-byte extend minimum applies again.
 
+## Pending upgrade — proportional floors (2026-10-02)
+
+The two committed floors become rates of the deposit: `min_amount` → `min_in_rate` (the share of the
+vault balance the carrier must take) and `min_out` → `min_out_rate` (the destination output it must
+promise per raw unit taken), both fixed-point over `1e18` and compared cross-multiplied against the
+vault balance read before any CPI (`src/bridge/ratio.rs`, `policy::bind`). A deposit above the quote
+now buys a proportionally larger pull and promise instead of a surplus the executor routes. **Same
+layouts** — 34-byte prefix, 137-byte refund payload, 189-byte preimage, domain `isv2` — but the two
+words mean something else, so an address minted under the previous build would still derive here with
+its floors misread. The no-live-v2-deposit precondition below therefore applies to this upgrade as it
+did to EXBE-615. Wire vectors moved to schema `intent-factory-solana/v2-wire-vectors/3` with header
+keys `minInRate` / `minOutRate`; the SDK copy must follow.
+
+| | |
+|---|---|
+| Bridge-only build | 114,328 bytes, sha256 `f04c7ce3c4be643c7024a7a48f278dc743c8da24390d6650d1b68128647cc1da` |
+| Full build | 141,024 bytes, sha256 `388d0953e928b92c5d63f1fa63cbadaa4fe223aba054c71947ddfd836a97944a` |
+| Tests | 250 green on the full build (78 unit, 38 `execute_bridge`, 15 bridge proptests); 38/38 `execute_bridge` and 29/30 `refund_foreign_bridge` against the bridge-only ELF (the known variant-2 cross-version divergence) |
+| Extend needed | none |
+
+Rollout order as for EXBE-615: DB check → program upgrade → SDK/solver follow. Record slot, signature
+and hash here after the upgrade.
+
 ## Pending upgrade — `execute_bridge` SPL-only (2026-10-01)
 
 The current source removes the unreachable native-SOL source path from `execute_bridge` (variant 3): a
@@ -334,7 +357,7 @@ bytes, sha256 `b3cf77b4…` (2026-09-23).
 Run the suites against the bridge-only ELF rather than trusting the feature flag:
 
 ```bash
-SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 32 pass
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 38 pass
 SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 29 pass, 1 known
 SBF_OUT_DIR=target/deploy-bridge cargo test --test execute                 # must FAIL
 ```

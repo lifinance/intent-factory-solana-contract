@@ -18,6 +18,11 @@
 //! `from_program` is refused before the CPI section is read. Native SOL on a v2
 //! vault is recovered through `refund_foreign_bridge`.
 //!
+//! The two floors it enforces are proportional (`bridge::ratio`): the carrier
+//! must take a committed share of what the vault holds and promise a committed
+//! output per unit it takes, so a larger deposit buys a larger pull and a larger
+//! promise rather than a larger surplus for the executor to route.
+//!
 //! Numbered to match `execute.rs` block for block, so the two read side by side.
 
 use pinocchio::{
@@ -84,6 +89,9 @@ pub fn execute_bridge(
         .ok_or(IntentSolverError::NotEnoughAccounts)?;
     idx += 1;
     let mint_pubkey = verify_spl_source_ata(pda, from_program, pda_ata)?;
+    // The vault balance the committed share is measured against, read before
+    // any CPI can move it.
+    let deposit = read_spl_balance(pda_ata)?;
 
     // ---- 4. Scan the CPI section and locate the carrier ----------------------------------
     // Nothing is invoked yet: the carrier's bytes decide the deposit address, so
@@ -124,8 +132,9 @@ pub fn execute_bridge(
         pda_ata: pda_ata.address(),
         mint: &mint_pubkey,
         from_program: from_program.address(),
-        min_amount: prefix.min_amount,
-        min_out: prefix.min_out,
+        deposit,
+        min_in_rate: prefix.min_in_rate,
+        min_out_rate: prefix.min_out_rate,
     };
     let bound = bind(&facts, &ctx, carrier_accounts)?;
 
@@ -137,8 +146,8 @@ pub fn execute_bridge(
         &bound.terms,
         prefix.nonce_for_salt(),
         executor.address(),
-        prefix.min_amount,
-        prefix.min_out,
+        prefix.min_in_rate,
+        prefix.min_out_rate,
     )?;
 
     if pda.address() != &intent.address {
@@ -201,13 +210,10 @@ pub fn execute_bridge(
     // the checks below.
     let delta = read_spl_balance(custody)?.saturating_sub(pre_spl);
 
-    if delta < prefix.min_amount {
-        return Err(IntentSolverError::MinAmountNotMet.into());
-    }
-
     // What the carrier instruction declared it would pull is what custody must
-    // have received. `min_amount` alone would let a route declare one amount and
-    // move another; this ties the bytes that were bound to the value that moved.
+    // have received. The committed share was proven on those bytes in `bind`;
+    // this ties them to the value that actually moved, so a route cannot declare
+    // one amount and move another.
     if delta != bound.input_amount {
         return Err(IntentSolverError::CustodyDeltaMismatch.into());
     }

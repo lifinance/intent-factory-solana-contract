@@ -56,8 +56,8 @@ struct Header {
     terms: Terms,
     /// `None` is perpetual: the salt hashes no nonce and the wire carries `0`.
     nonce: Option<u64>,
-    min_amount: u64,
-    min_out: u128,
+    min_in_rate: u64,
+    min_out_rate: u128,
 }
 
 impl Header {
@@ -81,8 +81,8 @@ impl Header {
             &self.executor,
             &self.terms,
             self.nonce,
-            self.min_amount,
-            self.min_out,
+            self.min_in_rate,
+            self.min_out_rate,
         )
     }
 }
@@ -149,14 +149,18 @@ fn execute_vector(name: &'static str, perpetual: bool, with_fee_leg: bool) -> Ve
         AMOUNT_IN
     };
 
+    // The rates mint from the reference deposit (the funded amount), the post-fee
+    // input and the captured destination minimum, exactly as the SDK does.
+    let (min_in_rate, min_out_rate) =
+        commitment_rates(AMOUNT_IN, input_amount, CAPTURED_OUTPUT_AMOUNT);
     let header = Header {
         funder,
         mint,
         executor,
         terms: OpenParams::captured(Pubkey::default(), mint, input_amount).terms(),
         nonce: if perpetual { None } else { Some(NONCE) },
-        min_amount: input_amount,
-        min_out: CAPTURED_OUTPUT_AMOUNT,
+        min_in_rate,
+        min_out_rate,
     };
     let pda = header.pda();
     let pda_ata = derive_associated_token_address(&pda, &mint, &token_program);
@@ -203,8 +207,8 @@ fn execute_vector(name: &'static str, perpetual: bool, with_fee_leg: bool) -> Ve
     let data = execute_bridge_data(
         header.flags(),
         header.wire_nonce(),
-        header.min_amount,
-        header.min_out,
+        header.min_in_rate,
+        header.min_out_rate,
         &cpi_blocks,
     );
     let instruction = build_execute_bridge_instruction(
@@ -295,6 +299,8 @@ fn refund_vector(
         key(0xD7)
     };
     let recovered_mint = if foreign { key(0xC5) } else { bound_mint };
+    let (min_in_rate, min_out_rate) =
+        commitment_rates(AMOUNT_IN, AMOUNT_IN - FEE, CAPTURED_OUTPUT_AMOUNT);
 
     let header = Header {
         funder,
@@ -302,15 +308,15 @@ fn refund_vector(
         executor,
         terms: refund_bridge_terms(),
         nonce: if perpetual { None } else { Some(NONCE) },
-        min_amount: AMOUNT_IN - FEE,
-        min_out: CAPTURED_OUTPUT_AMOUNT,
+        min_in_rate,
+        min_out_rate,
     };
     let pda = header.pda();
     let data = refund_foreign_bridge_payload(
         header.flags(),
         header.wire_nonce(),
-        header.min_amount,
-        header.min_out,
+        header.min_in_rate,
+        header.min_out_rate,
         &bound_mint,
         &header.terms,
     );
@@ -528,15 +534,15 @@ fn json_vector(v: &Vector) -> String {
         format!("      \"variant\": {}", v.variant),
         format!("      \"tokenProgram\": \"{}\"", v.token_program),
         format!(
-            "      \"header\": {{\n        \"funder\": \"{}\",\n        \"mint\": \"{}\",\n        \"executor\": \"{}\",\n        \"terms\": {{ \"destChainId\": \"{}\", \"recipient\": \"{}\", \"destToken\": \"{}\" }},\n        \"nonce\": {nonce},\n        \"minAmount\": \"{}\",\n        \"minOut\": \"{}\"\n      }}",
+            "      \"header\": {{\n        \"funder\": \"{}\",\n        \"mint\": \"{}\",\n        \"executor\": \"{}\",\n        \"terms\": {{ \"destChainId\": \"{}\", \"recipient\": \"{}\", \"destToken\": \"{}\" }},\n        \"nonce\": {nonce},\n        \"minInRate\": \"{}\",\n        \"minOutRate\": \"{}\"\n      }}",
             h.funder,
             h.mint,
             h.executor,
             h.terms.dest_chain_id,
             hex(&h.terms.recipient),
             hex(&h.terms.dest_token),
-            h.min_amount,
-            h.min_out
+            h.min_in_rate,
+            h.min_out_rate
         ),
         format!("      \"pda\": \"{}\"", v.pda),
     ];
@@ -575,7 +581,7 @@ fn json_vector(v: &Vector) -> String {
 fn render(vectors: &[Vector]) -> String {
     let body: Vec<String> = vectors.iter().map(json_vector).collect();
     format!(
-        "{{\n  \"schema\": \"intent-factory-solana/v2-wire-vectors/2\",\n  \"source\": \"tests/v2_vectors.rs — every vector was processed successfully against the program ELF under Mollusk before being written; regenerate with UPDATE_VECTORS=1 SBF_OUT_DIR=target/deploy cargo test --test v2_vectors\",\n  \"programId\": \"{PROGRAM_ID}\",\n  \"vectors\": [\n{}\n  ]\n}}\n",
+        "{{\n  \"schema\": \"intent-factory-solana/v2-wire-vectors/3\",\n  \"source\": \"tests/v2_vectors.rs — every vector was processed successfully against the program ELF under Mollusk before being written; regenerate with UPDATE_VECTORS=1 SBF_OUT_DIR=target/deploy cargo test --test v2_vectors\",\n  \"programId\": \"{PROGRAM_ID}\",\n  \"vectors\": [\n{}\n  ]\n}}\n",
         body.join(",\n")
     )
 }

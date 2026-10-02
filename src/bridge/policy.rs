@@ -13,6 +13,7 @@ use pinocchio::{error::ProgramError, Address};
 
 use crate::bridge::commitment::Terms;
 use crate::bridge::facts::{CarrierFacts, InnerAccounts, Settlement};
+use crate::bridge::ratio::{input_meets_rate, output_meets_rate};
 use crate::errors::IntentSolverError;
 
 /// What the policy compares the facts against. Everything here is already
@@ -25,11 +26,17 @@ pub struct BindCtx<'a> {
     pub pda_ata: &'a Address,
     pub mint: &'a Address,
     pub from_program: &'a Address,
-    pub min_amount: u64,
-    /// The committed destination-output floor, in raw units of `dest_token` on
-    /// `dest_chain_id`. Compared against what the carrier promises: the program
-    /// can observe nothing on the destination, so the promise is the leg it binds.
-    pub min_out: u128,
+    /// The source ATA balance, read before any CPI can move it: what the carrier
+    /// must take a committed share of.
+    pub deposit: u64,
+    /// The committed share of `deposit` the carrier must take, fixed-point over
+    /// `ratio::RATE_SCALE`.
+    pub min_in_rate: u64,
+    /// The committed destination output per raw unit the carrier takes, in raw
+    /// units of `dest_token` on `dest_chain_id`, fixed-point over `RATE_SCALE`.
+    /// Compared against what the carrier promises: the program can observe
+    /// nothing on the destination, so the promise is the leg it binds.
+    pub min_out_rate: u128,
 }
 
 /// What `bind` hands back to the instruction: the slot to snapshot, the address
@@ -65,13 +72,18 @@ pub fn bind<A: InnerAccounts + ?Sized>(
     if facts.input_token != *ctx.mint {
         return Err(IntentSolverError::CarrierDataMismatch.into());
     }
-    // ...at least the committed amount, and must promise the depositor at least
-    // the committed destination output. Together the two floors bind both legs:
-    // what the carrier takes here and what it owes there.
-    if facts.input_amount < ctx.min_amount {
+    // ...at least the committed share of what the vault holds, and must promise
+    // the depositor at least the committed output per unit it takes. Together the
+    // two rates bind both legs in proportion to the deposit: a larger deposit
+    // buys a larger pull and a larger promise, so the surplus can neither be
+    // routed elsewhere nor promised away. A zero pull is refused outright — an
+    // empty order on a funded vault binds nothing.
+    if facts.input_amount == 0
+        || !input_meets_rate(facts.input_amount, ctx.deposit, ctx.min_in_rate)
+    {
         return Err(IntentSolverError::BridgeAmountBelowMin.into());
     }
-    if facts.output_amount < ctx.min_out {
+    if !output_meets_rate(facts.output_amount, facts.input_amount, ctx.min_out_rate) {
         return Err(IntentSolverError::BridgeOutputBelowMin.into());
     }
 
@@ -128,6 +140,7 @@ pub fn bind<A: InnerAccounts + ?Sized>(
 mod tests {
     use super::*;
     use crate::bridge::facts::Slots;
+    use crate::bridge::ratio::RATE_SCALE;
 
     fn addr(byte: u8) -> Address {
         Address::new_from_array([byte; 32])
@@ -209,8 +222,11 @@ mod tests {
                 pda_ata: &self.pda_ata,
                 mint: &self.mint,
                 from_program: &self.token_program,
-                min_amount: 100,
-                min_out: 1_000,
+                // Facts: input 100 of a 100-unit vault, output 1_000 — rates of
+                // exactly 1 and 10, so the fixture sits on both floors.
+                deposit: 100,
+                min_in_rate: RATE_SCALE,
+                min_out_rate: 10 * u128::from(RATE_SCALE),
             }
         }
     }
@@ -266,25 +282,77 @@ mod tests {
         );
     }
 
+    /// One more unit in the vault than the carrier takes, at a share of 1.
     #[test]
-    fn refuses_an_input_below_the_floor() {
+    fn refuses_an_input_below_the_committed_share() {
         let fx = Fixture::new();
         let mut ctx = fx.ctx();
-        ctx.min_amount = 101;
+        ctx.deposit = 101;
         assert_eq!(
             err_of(bind(&facts(), &ctx, &accounts()[..])),
             IntentSolverError::BridgeAmountBelowMin.into()
         );
     }
 
+    /// A rate one unit above what the order promises per unit taken.
     #[test]
-    fn refuses_an_output_below_the_floor() {
+    fn refuses_an_output_below_the_committed_rate() {
         let fx = Fixture::new();
         let mut ctx = fx.ctx();
-        ctx.min_out = 1_001;
+        ctx.min_out_rate = 10 * u128::from(RATE_SCALE) + 1;
         assert_eq!(
             err_of(bind(&facts(), &ctx, &accounts()[..])),
             IntentSolverError::BridgeOutputBelowMin.into()
+        );
+    }
+
+    /// The floors are proportional: a vault holding 250 needs a pull of 250 and
+    /// a promise of 2_500 under the same rates; the reference-level pull and the
+    /// reference-level promise are both short.
+    #[test]
+    fn floors_scale_with_the_deposit() {
+        let fx = Fixture::new();
+        let mut ctx = fx.ctx();
+        ctx.deposit = 250;
+
+        let f = facts();
+        assert_eq!(
+            err_of(bind(&f, &ctx, &accounts()[..])),
+            IntentSolverError::BridgeAmountBelowMin.into()
+        );
+
+        let mut f = facts();
+        f.input_amount = 250;
+        assert_eq!(
+            err_of(bind(&f, &ctx, &accounts()[..])),
+            IntentSolverError::BridgeOutputBelowMin.into()
+        );
+        f.output_amount = 2_499;
+        assert_eq!(
+            err_of(bind(&f, &ctx, &accounts()[..])),
+            IntentSolverError::BridgeOutputBelowMin.into()
+        );
+        f.output_amount = 2_500;
+        assert_eq!(bind(&f, &ctx, &accounts()[..]).unwrap().input_amount, 250);
+    }
+
+    /// A zero rate is "no floor" on either leg — but a zero pull is still refused.
+    #[test]
+    fn zero_rates_are_no_floor_and_a_zero_pull_is_refused() {
+        let fx = Fixture::new();
+        let mut ctx = fx.ctx();
+        ctx.min_in_rate = 0;
+        ctx.min_out_rate = 0;
+
+        let mut f = facts();
+        f.input_amount = 1;
+        f.output_amount = 0;
+        assert!(bind(&f, &ctx, &accounts()[..]).is_ok());
+
+        f.input_amount = 0;
+        assert_eq!(
+            err_of(bind(&f, &ctx, &accounts()[..])),
+            IntentSolverError::BridgeAmountBelowMin.into()
         );
     }
 

@@ -245,6 +245,7 @@ pub fn build_execute_instruction(
 // ============================================================================
 
 use intent_factory::bridge::commitment::{commit_v2, Terms};
+use intent_factory::bridge::ratio::RATE_SCALE;
 use intent_factory::bridge::carriers::lifi_intents::{
     OPEN_DISCRIMINATOR, ORDER_CONTEXT_SEED, PROGRAM_ID as LIFI_INTENTS_PROGRAM_ID,
     SOLANA_ORIGIN_CHAIN_ID,
@@ -514,8 +515,8 @@ pub fn derive_intent_pda_v2(
     executor: &Pubkey,
     terms: &Terms,
     nonce: Option<u64>,
-    min_amount: u64,
-    min_out: u128,
+    min_in_rate: u64,
+    min_out_rate: u128,
 ) -> Pubkey {
     let to_addr = |pk: &Pubkey| Address::new_from_array(pk.to_bytes());
     // Through `commit_v2` rather than composing the primitives here: the custody
@@ -528,27 +529,50 @@ pub fn derive_intent_pda_v2(
         terms,
         nonce,
         &to_addr(executor),
-        min_amount,
-        min_out,
+        min_in_rate,
+        min_out_rate,
     )
     .expect("v2 commitment");
     Pubkey::new_from_array(*intent.address.as_array())
+}
+
+/// The two committed rates as the SDK mints them: floor division of the
+/// quote-time amounts over `RATE_SCALE`. The one place the harness turns amounts
+/// into rates, so every test and vector agrees with the program's `ratio`
+/// module on what a rate means. A zero reference input is "no floor" on both
+/// legs — there is no per-unit rate without a unit.
+pub fn commitment_rates(
+    reference_deposit: u64,
+    reference_input: u64,
+    reference_output: u128,
+) -> (u64, u128) {
+    let scale = u128::from(RATE_SCALE);
+    let min_in_rate = u128::from(reference_input) * scale / u128::from(reference_deposit);
+    let min_out_rate = if reference_input == 0 {
+        0
+    } else {
+        reference_output * scale / u128::from(reference_input)
+    };
+    (
+        u64::try_from(min_in_rate).expect("an input share never exceeds the scale"),
+        min_out_rate,
+    )
 }
 
 /// Serializes `execute_bridge` instruction data.
 pub fn execute_bridge_data(
     flags: u8,
     nonce: u64,
-    min_amount: u64,
-    min_out: u128,
+    min_in_rate: u64,
+    min_out_rate: u128,
     cpi_blocks: &[Vec<u8>],
 ) -> Vec<u8> {
     let mut data = Vec::new();
     data.push(3); // variant execute_bridge
     data.push(flags);
     data.extend_from_slice(&nonce.to_le_bytes());
-    data.extend_from_slice(&min_amount.to_le_bytes());
-    data.extend_from_slice(&min_out.to_le_bytes());
+    data.extend_from_slice(&min_in_rate.to_le_bytes());
+    data.extend_from_slice(&min_out_rate.to_le_bytes());
     data.push(cpi_blocks.len() as u8);
     for block in cpi_blocks {
         data.extend_from_slice(block);
@@ -595,12 +619,13 @@ pub fn refund_bridge_terms() -> Terms {
     }
 }
 
-/// `refund_foreign_bridge` (variant 4) instruction data: a fixed 138 bytes.
+/// `refund_foreign_bridge` (variant 4) instruction data: a fixed 137 bytes after
+/// the variant byte.
 pub fn refund_foreign_bridge_payload(
     flags: u8,
     nonce: u64,
-    min_amount: u64,
-    min_out: u128,
+    min_in_rate: u64,
+    min_out_rate: u128,
     bound_mint: &Pubkey,
     terms: &Terms,
 ) -> Vec<u8> {
@@ -608,8 +633,8 @@ pub fn refund_foreign_bridge_payload(
     data.push(4); // variant refund_foreign_bridge
     data.push(flags);
     data.extend_from_slice(&nonce.to_le_bytes());
-    data.extend_from_slice(&min_amount.to_le_bytes());
-    data.extend_from_slice(&min_out.to_le_bytes());
+    data.extend_from_slice(&min_in_rate.to_le_bytes());
+    data.extend_from_slice(&min_out_rate.to_le_bytes());
     data.extend_from_slice(&bound_mint.to_bytes());
     data.extend_from_slice(&terms.encode());
     data

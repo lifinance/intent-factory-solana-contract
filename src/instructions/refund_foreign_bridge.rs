@@ -47,7 +47,7 @@ pub fn refund_foreign_bridge(
     // what makes caller-supplied terms safe on this path where they would not be
     // on `execute_bridge`'s — a refund performs no delivery, so there is nothing
     // to misstate, and wrong values simply fail to derive the PDA holding the
-    // funds. Do not use `prefix.terms`, `min_amount` or `min_out` for
+    // funds. Do not use `prefix.terms`, `min_in_rate` or `min_out_rate` for
     // anything below; doing so would quietly invalidate that argument.
     let prefix = parse_refund_prefix(rest)?;
 
@@ -103,8 +103,8 @@ pub fn refund_foreign_bridge(
         &prefix.terms,
         prefix.nonce_for_salt(),
         executor.address(),
-        prefix.min_amount,
-        prefix.min_out,
+        prefix.min_in_rate,
+        prefix.min_out_rate,
     )?;
 
     if pda.address() != &intent.address {

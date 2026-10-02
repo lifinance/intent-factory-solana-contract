@@ -344,9 +344,10 @@ Two independent assertions:
 - **Custody (what happened).** The account the carrier credits is re-derived from the same bytes, and
   the balance-delta machinery from `execute` asserts the funds landed there, in exactly the amount
   the carrier instruction declared.
-- **Floors (how much).** `min_amount` bounds what the carrier takes here; `min_out` bounds what it
-  promises to deliver there. Both are committed in the hash and compared by inequality against the
-  carrier's own instruction.
+- **Floors (how much).** `min_in_rate` bounds the share of the vault the carrier must take here;
+  `min_out_rate` bounds what it must promise per unit taken there. Both are committed in the hash as
+  fixed-point rates and compared by inequality against the carrier's own instruction, in proportion to
+  what the vault actually holds.
 
 ### Commitment (v2)
 
@@ -354,7 +355,7 @@ Two independent assertions:
 terms = dest_chain_id(LE, 8) ‖ recipient(32) ‖ dest_token(32)                    // 72 bytes
 salt  = sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE, 8)])                    // nonce omitted when perpetual
 hash  = sha256("isv2" ‖ funder ‖ mint ‖ salt ‖ executor
-               ‖ 0x01 ‖ CUSTODY_SLOT ‖ min_amount(LE) ‖ min_out(LE, 16))          // 189 bytes
+               ‖ 0x01 ‖ CUSTODY_SLOT ‖ min_in_rate(LE) ‖ min_out_rate(LE, 16))   // 189 bytes
 PDA   = find_program_address([INTENT_PDA_SEED, hash], program_id)
 ```
 
@@ -365,23 +366,41 @@ deliberately excluded: they are enforced by the carrier itself, and hashing them
 deposit address carrier-specific, which would pin a bundle to one carrier at mint time.
 
 The deposit amount is not a commitment field (EXBE-615 stage 2): two deposits by the same funder with
-identical terms, nonce and floors share an address, and uniqueness rests on the nonce. `min_amount` is
-the amount word the address carries.
+identical terms, nonce and rates share an address, and uniqueness rests on the nonce. The address
+carries no amount at all — both floors are rates of whatever the vault holds at execution.
 
 Non-Solana addresses are right-aligned in their 32-byte word (an EVM address is 12 zero bytes then 20
 significant ones).
 
 The two floors are hash fields, not salt fields, on purpose. The salt is rebuilt from the carrier's
-decoded values, so it can only express equality; a floor is an inequality. `min_amount` (the least the
-carrier must take on this chain) and `min_out` (the least it must promise to deliver, in raw units of
-`dest_token` on `dest_chain_id`, a u128 because 18-decimal destination amounts exceed u64) travel in
-instruction data, enter the hash from there, and the policy compares the carrier's own words against
-them. A route that promises more than `min_out` executes; the surplus is the depositor's.
+decoded values, so it can only express equality; a floor is an inequality. Both travel in instruction
+data, enter the hash from there, and the policy compares the carrier's own words against them —
+**in proportion to the deposit**. They are fixed-point rates over `S = 1e18` (`src/bridge/ratio.rs`):
+
+```text
+min_in_rate  (u64)  = floor(quote_time_post_fee_quote_amount · S / quote_time_source_amount)
+min_out_rate (u128) = floor(destinationAmountMin · S / quote_time_post_fee_quote_amount)
+
+D = balance of ATA(pda, mint) at step 3, before any CPI
+input.amount > 0
+input.amount      · S ≥ D            · min_in_rate      // the carrier takes at least its share of the vault
+outputs[0].amount · S ≥ input.amount · min_out_rate     // and promises at least the rate per unit taken
+```
+
+Nothing divides on-chain: each rule is the ratio inequality multiplied through, so the only rounding
+is the mint-time floor, which costs at most `X / S` raw units at execution — zero for every amount
+below `1e18` raw, i.e. every nine-decimal Solana deposit. At the reference deposit the two rules are
+exactly the quote-time amounts; above it they scale, so a depositor who funds more than the quote was
+drawn for buys a proportionally larger pull and a proportionally larger promise rather than a larger
+surplus for the executor to route. `min_out_rate` is a u128 because 18-decimal destination amounts per
+6-decimal input unit exceed u64; it fits while `destinationAmountMin / post_fee ≤ 3.4e20`, which the
+backend refuses to mint beyond. A zero rate is "no floor". A route that promises more than the rate
+executes; the surplus is the depositor's.
 
 ### Instruction data
 
 ```text
-flags u8 | nonce u64 | min_amount u64 | min_out u128 | cpi_count u8 | CPI blocks…
+flags u8 | nonce u64 | min_in_rate u64 | min_out_rate u128 | cpi_count u8 | CPI blocks…
 ```
 
 - `flags` bit 0 = perpetual (the salt then hashes no nonce, and `nonce` must be `0`). Any other bit is
@@ -389,8 +408,8 @@ flags u8 | nonce u64 | min_amount u64 | min_out u128 | cpi_count u8 | CPI blocks
 - The CPI blocks are framed exactly as `execute`'s.
 
 Fixed prefix after the variant byte: **34 bytes** (`execute`'s is 41: the 32-byte salt and the 8-byte
-amount are replaced by an 8-byte nonce and a 16-byte output floor). Every term comes from the carrier's
-bytes; the wire carries no hints.
+amount are replaced by an 8-byte nonce, an 8-byte input share and a 16-byte output rate). Every term
+comes from the carrier's bytes; the wire carries no hints and no amount.
 
 ### Accounts
 
@@ -446,7 +465,8 @@ every term comes from the bytes and no external evidence is needed. Custody is
 Refused by the decoder: `outputs.len != 1`, a non-empty `callback_data`, an output word that does not
 fit u128, `origin_chain_id != 1151111081099710`, and an order whose `user` or `order_context`
 contradicts its own account list. Bound by the policy: `input.token == mint`,
-`input.amount >= min_amount`, `outputs[0].amount >= min_out`, the
+`input.amount > 0`, `input.amount · S >= vault_balance · min_in_rate`,
+`outputs[0].amount · S >= input.amount · min_out_rate` (`S = 1e18`, see `ratio.rs`), the
 sponsor / user / source-ATA / mint / token-program slots against the executor, PDA and mint, the
 custody slot against the derived escrow ATA, and the refund recipient (`user`) against the PDA. The
 deadlines are the settler's: `fill_deadline` and `expires` are decoded and reported, never compared
@@ -503,8 +523,8 @@ amount and no destination, it only addresses the vault. Wrong values derive a di
 travelling in data: the caller supplies a preimage field and is checked **by derivation, not by
 comparison**.
 
-That argument holds only while those fields feed nothing but the commitment. `min_amount` and
-`min_out` in particular are never enforced here — there is no delivery to measure them against. The
+That argument holds only while those fields feed nothing but the commitment. `min_in_rate` and
+`min_out_rate` in particular are never enforced here — there is no delivery to measure them against. The
 `funds_are_untouched_when_the_terms_are_wrong` test pins it.
 
 ### Authorization
@@ -521,8 +541,8 @@ Fixed at 137 bytes after the variant byte; parsed exact-length.
 | --- | --- | --- |
 | 0 | 1 | `flags` (bit 0 = perpetual) |
 | 1 | 8 | `nonce` u64 LE (must be `0` when perpetual) |
-| 9 | 8 | `min_amount` u64 LE — commitment input only |
-| 17 | 16 | `min_out` u128 LE — commitment input only |
+| 9 | 8 | `min_in_rate` u64 LE — commitment input only |
+| 17 | 16 | `min_out_rate` u128 LE — commitment input only |
 | 33 | 32 | `bound_mint` |
 | 65 | 8 | `terms.dest_chain_id` u64 LE |
 | 73 | 32 | `terms.recipient` |
@@ -576,7 +596,7 @@ Custom errors (`ProgramError::Custom(N)`):
 | `N`  | Variant                        | Meaning                                                                   |
 | ---- | ------------------------------ | ------------------------------------------------------------------------- |
 | `0`  | `InvalidPda`                   | Derived PDA mismatch                                                      |
-| `1`  | `MinAmountNotMet`              | `execute`: destination delta below min                                    |
+| `1`  | `MinAmountNotMet`              | `execute`: destination delta below min (not raised by `execute_bridge`, whose floor is proportional and proven on the carrier bytes in `bind`) |
 | `2`  | `WrongTokenProgram`            | `from_program` is not SPL Token / Token-2022 (`execute_bridge`), or not System / SPL Token / Token-2022 (`execute`, `refund`, `refund_foreign`, `refund_foreign_bridge`) |
 | `3`  | `InvalidTransferNb`            | `transfer_nb == 0` or `> 8`                                               |
 | `4`  | `InsufficientData`             | Truncated instruction data                                                |
@@ -604,12 +624,12 @@ Custom errors (`ProgramError::Custom(N)`):
 | `26` | `MalformedCarrierData`         | `execute_bridge`: carrier payload does not match the decoded layout       |
 | `27` | `CarrierDataMismatch`          | `execute_bridge`: decoded field contradicts the intent (source/mint/origin) |
 | `28` | `CarrierAccountMismatch`       | `execute_bridge`: a carrier CPI account slot is not the required account  |
-| `29` | `BridgeAmountBelowMin`         | `execute_bridge`: carrier receives less than the committed minimum        |
+| `29` | `BridgeAmountBelowMin`         | `execute_bridge`: the carrier takes less than the committed share of the vault balance (`min_in_rate`), or nothing |
 | `30` | `BridgeDeadlineExpired`        | reserved: deadline check removed (EXBE-615); unreachable, never reassigned |
 | `31` | `BridgeDeadlineOrder`          | reserved: deadline check removed (EXBE-615); unreachable, never reassigned |
 | `32` | `CustodyAccountMismatch`       | `execute_bridge`: the carrier's custody account is not the one derived from the route |
 | `33` | `CustodyDeltaMismatch`         | `execute_bridge`: custody received a different amount than declared       |
-| `34` | `BridgeOutputBelowMin`         | `execute_bridge`: the carrier promises less destination output than the committed minimum |
+| `34` | `BridgeOutputBelowMin`         | `execute_bridge`: the carrier promises less destination output per unit taken than the committed rate (`min_out_rate`) |
 
 Non-custom Solana errors used:
 
