@@ -61,8 +61,8 @@ pub const FLAG_PERPETUAL: u8 = 1;
 /// Normalized across carriers on purpose: this is what the *user* asked for
 /// (where the value goes, to whom, in what asset), never a carrier's internal
 /// plumbing. Carrier-specific pins (oracles, settlers, provers) are deliberately
-/// absent — they are the solver's business off-chain, and hashing them here would
-/// make the deposit address carrier-specific.
+/// absent — each carrier's decoder pins them as code constants (EXBE-607), and
+/// hashing them here would make the deposit address carrier-specific.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Terms {
     pub dest_chain_id: u64,

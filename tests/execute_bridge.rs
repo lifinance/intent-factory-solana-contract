@@ -979,3 +979,32 @@ fn refuses_a_zero_pull() {
     scenario.input_amount = 0;
     scenario.expect_err(IntentSolverError::BridgeAmountBelowMin);
 }
+
+// ---------------------------------------------------------------------------
+// Trust roots (EXBE-607)
+// ---------------------------------------------------------------------------
+
+/// The oracle triple is pinned in the lifiIntents arm: an order naming another
+/// input oracle, output oracle or output settler is refused while the carrier
+/// bytes are decoded, before any CPI runs.
+#[test]
+fn refuses_an_order_naming_another_trust_root() {
+    fn refuses(tweak: impl Fn(&mut OpenParams) + 'static) {
+        let mut scenario = Scenario::new();
+        scenario.order_tweak = Some(Box::new(tweak));
+        scenario.expect_err(IntentSolverError::CarrierDataMismatch);
+    }
+    refuses(|params| params.input_oracle = Pubkey::new_unique());
+    refuses(|params| params.outputs[0].oracle = [0xEE; 32]);
+    refuses(|params| params.outputs[0].settler = [0xEE; 32]);
+}
+
+/// `outputs[0].context` must be empty or the 37-byte exclusive-filler shape.
+#[test]
+fn refuses_a_context_that_is_not_the_exclusive_filler_shape() {
+    let mut scenario = Scenario::new();
+    scenario.order_tweak = Some(Box::new(|params| {
+        params.outputs[0].context = vec![0xE1; 37]
+    }));
+    scenario.expect_err(IntentSolverError::MalformedCarrierData);
+}

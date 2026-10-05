@@ -44,7 +44,8 @@ pub enum IntentSolverError {
     UnknownCarrierInstruction = 25,
     /// The carrier instruction data does not match the layout this arm decodes.
     MalformedCarrierData = 26,
-    /// A decoded carrier field contradicts the intent (source, mint, origin).
+    /// A decoded carrier field contradicts the intent (source, mint, origin) or
+    /// a trust root its decoder pins (oracle, settler).
     CarrierDataMismatch = 27,
     /// A carrier CPI account slot is not the account the intent requires.
     CarrierAccountMismatch = 28,

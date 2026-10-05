@@ -362,8 +362,9 @@ PDA   = find_program_address([INTENT_PDA_SEED, hash], program_id)
 The hash keeps v1's field order with `transfer_nb` pinned to `1`; `CUSTODY_SLOT` is the program id, a
 constant standing in for the destination v1 would have named. Terms are **normalized user intent
 only** — destination chain, recipient, token. Carrier-internal pins (oracles, settlers, provers) are
-deliberately excluded: they are enforced by the carrier itself, and hashing them would make the
-deposit address carrier-specific, which would pin a bundle to one carrier at mint time.
+deliberately excluded from the hash: hashing them would make the deposit address carrier-specific,
+which would pin a bundle to one carrier at mint time. They are not unchecked — the settler uses them
+without validating them, so each carrier's decoder pins them as code constants (EXBE-607).
 
 The deposit amount is not a commitment field (EXBE-615 stage 2): two deposits by the same funder with
 identical terms, nonce and rates share an address, and uniqueness rests on the nonce. The address
@@ -470,10 +471,14 @@ contradicts its own account list. Bound by the policy: `input.token == mint`,
 sponsor / user / source-ATA / mint / token-program slots against the executor, PDA and mint, the
 custody slot against the derived escrow ATA, and the refund recipient (`user`) against the PDA. The
 deadlines are the settler's: `fill_deadline` and `expires` are decoded and reported, never compared
-on-chain (EXBE-615). **Not yet** checked on-chain: `input_oracle`, `outputs[0].oracle`, `outputs[0].settler` and the
-shape of `context`. They are kept out of the *commitment* for the reason above, but the settler does
-not validate them either — it only checks them for consistency with the attestation — so they must be
-pinned as decoder constants. The solver pins them off-chain today; the on-chain pins are EXBE-607.
+on-chain (EXBE-615). The trust roots are pinned in the arm (EXBE-607): `input_oracle` must equal
+`INPUT_ORACLE` (`49zLKETMq34…`, the Polymer oracle's state account on Solana), `outputs[0].oracle` and
+`outputs[0].settler` the production `OUTPUT_ORACLE` / `OUTPUT_SETTLER` words, and `outputs[0].context`
+must be empty or the 37-byte `0xe0` exclusive-filler shape. They stay out of the *commitment* for the
+reason above, but the settler does not validate them — it only checks them for consistency with the
+attestation, and the intents protocol accepts any signer as attestator — so the pin is the program's.
+The solver pins the same words off-chain; a LiFi rotation of any of them is an in-place program upgrade
+(the deposit address is unaffected, so funded deposits stay executable).
 
 Layout verified byte-for-byte against a live mainnet `open` (slot 447542629) and a live sponsored
 PDA-source route; both captures are committed under `tests/fixtures/` (see its README). The
@@ -622,7 +627,7 @@ Custom errors (`ProgramError::Custom(N)`):
 | `24` | `MultipleCarrierCpis`          | `execute_bridge`: more than one CPI targets a registered carrier          |
 | `25` | `UnknownCarrierInstruction`    | `execute_bridge`: carrier data too short, or an undecoded discriminator   |
 | `26` | `MalformedCarrierData`         | `execute_bridge`: carrier payload does not match the decoded layout       |
-| `27` | `CarrierDataMismatch`          | `execute_bridge`: decoded field contradicts the intent (source/mint/origin) |
+| `27` | `CarrierDataMismatch`          | `execute_bridge`: decoded field contradicts the intent (source/mint/origin) or a pinned trust root (oracle/settler) |
 | `28` | `CarrierAccountMismatch`       | `execute_bridge`: a carrier CPI account slot is not the required account  |
 | `29` | `BridgeAmountBelowMin`         | `execute_bridge`: the carrier takes less than the committed share of the vault balance (`min_in_rate`), or nothing |
 | `30` | `BridgeDeadlineExpired`        | reserved: deadline check removed (EXBE-615); unreachable, never reassigned |

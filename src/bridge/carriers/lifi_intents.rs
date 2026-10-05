@@ -16,11 +16,13 @@
 //! comparison with the intent — mint, floors, the PDA in the debited slots, the
 //! executor as sponsor — is `policy::bind`'s, the same for every carrier.
 //!
-//! What this decoder deliberately does *not* check: the oracle, settler and prover
-//! pins inside the order. They are the carrier's internal plumbing rather than
-//! the user's intent, they are enforced by the settler itself, and hashing them
-//! into the deposit address would make the address carrier-specific. The solver
-//! pins them off-chain, where they can change without a program upgrade.
+//! The oracle, settler and exclusive-filler context inside the order are the
+//! carrier's trust roots, and this module pins them as code constants. The settler
+//! *uses* those words without validating them — its `finalise` only checks an
+//! attestation for consistency with the order, and the intents protocol accepts
+//! any signer as attestator — so an order naming another oracle would let its
+//! author finalise against a forged proof. They stay out of the commitment so the
+//! deposit address is carrier-neutral; a LiFi rotation is a program upgrade.
 //!
 //! Layout verified byte-for-byte against a live mainnet `open`
 //! (`5SB7LgJG…HSYZh`, slot 447542629) and a live sponsored PDA-source route; the
@@ -53,6 +55,33 @@ pub const SOLANA_ORIGIN_CHAIN_ID: u128 = 1_151_111_081_099_710;
 /// Seed of the per-order context PDA the escrow token account belongs to.
 pub const ORDER_CONTEXT_SEED: &[u8] = b"order_context";
 
+/// `49zLKETMq34CUC2E2wL1xvv6uN2AUgyhjVX221mjE3Rw` — the Polymer oracle's state
+/// account on Solana, the order's `input_oracle`: whose attestations the settler
+/// honours. Identical in every captured and executed order, and the value the
+/// solver pins off-chain (`lifi-intents-oif.ts`). A rotation is a program upgrade.
+pub const INPUT_ORACLE: Address = Address::new_from_array([
+    0x2e, 0xe0, 0x88, 0xac, 0xe4, 0xac, 0x03, 0x0d, 0x22, 0x66, 0xe5, 0x0d, 0x82, 0x9f, 0xee, 0xac,
+    0x73, 0xd1, 0xac, 0xb1, 0x3e, 0x58, 0x25, 0xef, 0x83, 0x5d, 0x6f, 0x33, 0x18, 0x80, 0x47, 0x96,
+]);
+
+/// `outputs[0].oracle`: the Polymer EVM oracle `0x008C3800…eE17`, left-padded to
+/// 32 bytes. Deployed at this address on every destination the lane offers.
+pub const OUTPUT_ORACLE: [u8; 32] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8c, 0x38, 0x00,
+    0xf3, 0xad, 0x9b, 0x3b, 0x66, 0x2d, 0x00, 0x2e, 0x90, 0xcc, 0x00, 0x00, 0x00, 0x00, 0xee, 0x17,
+];
+
+/// `outputs[0].settler`: `OutputSettlerSimple` `0x75220B76…0068`, left-padded.
+pub const OUTPUT_SETTLER: [u8; 32] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x75, 0x22, 0x0b, 0x76,
+    0x00, 0xc3, 0x00, 0x00, 0x50, 0x38, 0x43, 0x2a, 0x00, 0x00, 0xf3, 0x08, 0xe0, 0x00, 0x00, 0x68,
+];
+
+/// `outputs[0].context` is either empty or the exclusive-filler shape
+/// `0xe0 ‖ bytes32 filler ‖ u32 start`, exactly 37 bytes.
+pub const EXCLUSIVE_FILLER_TAG: u8 = 0xe0;
+pub const EXCLUSIVE_FILLER_CONTEXT_LEN: usize = 37;
+
 /// `open` takes exactly 11 accounts; the CPI block adds the callee in front.
 pub const OPEN_INNER_ACCOUNTS: usize = 11;
 
@@ -68,7 +97,8 @@ pub mod acc {
 }
 
 /// The fields of `StandardOrder` this program binds. Everything else in the
-/// order is walked to keep the parse exact, then dropped.
+/// order is walked to keep the parse exact — the trust roots compared against
+/// this module's constants on the way — then dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpenOrder {
     pub user: Address,
@@ -101,6 +131,8 @@ pub fn order_id(inner_data: &[u8]) -> Result<[u8; 32], ProgramError> {
 /// destination while the commitment can describe just one, so it is refused
 /// rather than partially bound. A non-empty `callback_data` is refused for
 /// the same reason — it is a destination call this intent never authorized.
+/// The input oracle, output oracle and output settler must be the pinned
+/// production words, and the context empty or the exclusive-filler shape.
 pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
     let discriminator = inner_data
         .get(..8)
@@ -115,7 +147,10 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
     let origin_chain_id = read_u128_le(inner_data, &mut cursor)?;
     let expires = read_u32_le(inner_data, &mut cursor)?;
     let fill_deadline = read_u32_le(inner_data, &mut cursor)?;
-    let _input_oracle = read_address(inner_data, &mut cursor)?;
+    // The source-side trust root: whose attestations the settler will honour.
+    if read_address(inner_data, &mut cursor)? != INPUT_ORACLE {
+        return Err(IntentSolverError::CarrierDataMismatch.into());
+    }
     let input_token = read_address(inner_data, &mut cursor)?;
     let input_amount = read_u64_le(inner_data, &mut cursor)?;
 
@@ -124,8 +159,14 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
         return Err(IntentSolverError::MalformedCarrierData.into());
     }
 
-    let _oracle = read_bytes32(inner_data, &mut cursor)?;
-    let _settler = read_bytes32(inner_data, &mut cursor)?;
+    // The destination-side trust roots: the oracle that proves the fill and
+    // the settler that pays it.
+    if read_bytes32(inner_data, &mut cursor)? != OUTPUT_ORACLE {
+        return Err(IntentSolverError::CarrierDataMismatch.into());
+    }
+    if read_bytes32(inner_data, &mut cursor)? != OUTPUT_SETTLER {
+        return Err(IntentSolverError::CarrierDataMismatch.into());
+    }
     let dest_chain_id = read_u256_be_as_u64(inner_data, &mut cursor)?;
     let dest_token = read_bytes32(inner_data, &mut cursor)?;
     let output_amount = read_u256_be_as_u128(inner_data, &mut cursor)?;
@@ -135,9 +176,15 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
     if !callback_data.is_empty() {
         return Err(IntentSolverError::MalformedCarrierData.into());
     }
-    // The exclusive-solver context is the carrier's own scheduling data; it
-    // is walked so the parse stays exact, and otherwise ignored.
-    let _context = read_len_prefixed(inner_data, &mut cursor)?;
+    // The exclusive-solver context is the carrier's own scheduling data: empty,
+    // or the 37-byte `0xe0 ‖ filler ‖ start` shape. Any other shape is refused.
+    let context = read_len_prefixed(inner_data, &mut cursor)?;
+    if !(context.is_empty()
+        || (context.len() == EXCLUSIVE_FILLER_CONTEXT_LEN
+            && context.first() == Some(&EXCLUSIVE_FILLER_TAG)))
+    {
+        return Err(IntentSolverError::MalformedCarrierData.into());
+    }
 
     assert_consumed(cursor, inner_data.len())?;
 
@@ -500,5 +547,47 @@ mod tests {
             facts.input_token, mint,
             "the decoded token word is reported unchanged"
         );
+    }
+
+    /// The three trust roots are pinned to LiFi's production deployment: a
+    /// rotated oracle or settler word is refused while the bytes are walked.
+    #[test]
+    fn refuses_a_rotated_trust_root() {
+        // `input_oracle` at 80, `outputs[0].oracle` at 156, `outputs[0].settler` at 188.
+        for offset in [80usize, 156, 188] {
+            let mut data = fixture_open();
+            data[offset] ^= 0xFF;
+            assert_eq!(
+                parse_order(&data).unwrap_err(),
+                IntentSolverError::CarrierDataMismatch.into(),
+                "offset {offset}"
+            );
+        }
+    }
+
+    /// `outputs[0].context` is either empty or the 37-byte exclusive-filler
+    /// shape; any other length or tag is refused.
+    #[test]
+    fn refuses_a_malformed_exclusive_filler_context() {
+        let data = fixture_open();
+        // The zero callback length word sits at 348, the context length word at 352.
+        let context_at = data.len() - 4 - 37;
+        let with_context = |context: &[u8]| {
+            let mut tampered = data[..context_at].to_vec();
+            tampered.extend_from_slice(&(context.len() as u32).to_le_bytes());
+            tampered.extend_from_slice(context);
+            tampered
+        };
+        for context in [vec![0xE0u8; 36], vec![0xE0; 38], vec![0xE1; 37]] {
+            assert_eq!(
+                parse_order(&with_context(&context)).unwrap_err(),
+                IntentSolverError::MalformedCarrierData.into(),
+                "{} bytes, tag 0x{:02x}",
+                context.len(),
+                context[0]
+            );
+        }
+        assert!(parse_order(&with_context(&[])).is_ok());
+        assert!(parse_order(&with_context(&data[context_at + 4..])).is_ok());
     }
 }
