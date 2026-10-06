@@ -1,0 +1,14 @@
+# Rust / SBF build output
+target/
+
+# Keypairs — NEVER commit these
+deploy-keys/
+*-keypair.json
+*keypair*.json
+id.json
+
+# On-chain program dumps
+c7c5_onchain.so
+
+# Audit scratch
+x-ray/
