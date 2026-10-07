@@ -63,14 +63,14 @@ only compiles variants `0`–`2` in or out; no source file is edited.
 Run the suites against the bridge-only ELF rather than trusting the flag:
 
 ```bash
-SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 40 pass
-SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 29 pass, 1 expected failure
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 60 pass
+SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 44 pass, 1 expected failure
 SBF_OUT_DIR=target/deploy-bridge cargo test --test execute                 # must fail
 ```
 
 The expected failure is `a_v2_intent_is_not_reachable_by_variant_2`: it asserts `InvalidPda`, and the
 bridge-only ELF answers `InvalidInstructionData` because variant 2 is not compiled in. The test is
-written for the full build, where the whole suite passes (254 tests).
+written for the full build, where the whole suite passes (289 tests).
 
 ## The audited program, `CfNgJS…`
 

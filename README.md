@@ -575,17 +575,15 @@ than the recovered mint, or a `funder_ata` other than `ATA(funder, mint, from_pr
 
 ## What v2 does not support
 
-- **Token types.** `execute_bridge` bridges SPL Token and Token-2022 sources only; Token-2022 has no
-  v2 test coverage. Not supported:
+- **Token types.** `execute_bridge` bridges SPL Token and Token-2022 sources only. Not supported:
   - native SOL as the bridged asset (`WrongTokenProgram`). Lamports on a v2 PDA are never bridged: a
     route CPI must move them for `execute_bridge` to succeed, otherwise `refund_foreign_bridge`
     recovers them;
   - Token-2022 mints that credit less than the amount sent, such as a non-zero `TransferFeeConfig`
     (`CustodyDeltaMismatch`);
   - Token-2022 `TransferHook` mints with a hook program set. `refund_foreign_bridge` passes no extra
-    accounts to `TransferChecked`, so the transfer reverts; the lifiIntents `open` call has a fixed
-    11-account list, so `execute_bridge` is expected to revert as well (untested). While the hook is
-    set, such a deposit cannot leave a v2 vault.
+    accounts to `TransferChecked`, and the lifiIntents `open` call has a fixed 11-account list, so
+    both instructions revert. While the hook is set, such a deposit cannot leave a v2 vault.
 - **On-chain mint screening.** Freeze-authority and `PermanentDelegate` risks apply as for v1; see
   [mint-level risks](#known-limitation-mint-level-risks-spl-token-and-token-2022).
 - **Resistance to third-party dust.** Anyone can send lamports to the PDA or tokens to `pda_ata`.
@@ -862,6 +860,9 @@ cargo build-sbf -- --no-default-features
 
 # Run host-side tests (mollusk-svm) against the compiled .so
 SBF_OUT_DIR=target/deploy cargo test
+
+# Formal-verification harnesses for the v2 modules (Kani, about 25 minutes)
+cargo kani --harness bridge::
 ```
 
 The host Rust pin here (`rust-toolchain.toml`, 1.89.0) is folder-local and does
