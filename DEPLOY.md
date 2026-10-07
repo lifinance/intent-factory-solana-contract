@@ -53,8 +53,8 @@ shasum -a 256 target/deploy-bridge/intent_factory.so
 | Build | Bytes | sha256 |
 | --- | --- | --- |
 | Audited v1, at `9c4b661` | 107,408 | `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f` |
-| Full, at `ca9d271` | 141,704 | `cc1b067901f2fb198dcd07f2bce07b58118a04e7c5a51dfe28f8499e403ee01b` |
-| Bridge-only, at `ca9d271` | 115,008 | `ba4cbcd0e69bf717833867eb11b8765d47e6b9cf702225d48a16b49847d50073` |
+| Full, at `d6bdc39` | 142,344 | `247bd5e157089723a12935b820f6b374f583e033feb9aae2c94e0fa9abc093c0` |
+| Bridge-only, at `d6bdc39` | 115,648 | `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c` |
 
 **Both configurations write the same path**, `target/deploy/intent_factory.so`, so move the
 bridge-only artifact aside as above and check the sha256 before every deploy. The `v1` cargo feature
@@ -63,14 +63,14 @@ only compiles variants `0`–`2` in or out; no source file is edited.
 Run the suites against the bridge-only ELF rather than trusting the flag:
 
 ```bash
-SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 61 pass
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 65 pass
 SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 44 pass, 1 expected failure
 SBF_OUT_DIR=target/deploy-bridge cargo test --test execute                 # must fail
 ```
 
 The expected failure is `a_v2_intent_is_not_reachable_by_variant_2`: it asserts `InvalidPda`, and the
 bridge-only ELF answers `InvalidInstructionData` because variant 2 is not compiled in. The test is
-written for the full build, where the whole suite passes (291 tests).
+written for the full build, where the whole suite passes (298 tests).
 
 ## The audited program, `CfNgJS…`
 
@@ -195,7 +195,7 @@ The loader also refuses any extend smaller than **10,240 bytes** unless it reach
 account size (mainnet, 2026-09-21: "ExtendProgram requires a minimum of 10240 additional bytes").
 `solana program deploy`'s auto-extend on upgrade requests exactly the delta, so it fails the same
 way; extend manually by `max(delta, 10240)` first. The local validator does not enforce the floor,
-so a rehearsal cannot catch it. The full build's delta (34,296) clears it on its own.
+so a rehearsal cannot catch it. The full build's delta (34,936) clears it on its own.
 
 ### 2. Mainnet rent is 5080 lamports/byte, not the 6960 in force at deploy
 
@@ -208,16 +208,16 @@ Mainnet reads `lamports_per_byte_year = 5080`, `exemption_threshold = 1.0`.
 over-states rent** — trust the sysvar, not the rehearsal.
 
 ProgramData holds 0.74876376 SOL, funded at the old rate, while the full build's
-141,704 bytes need only 0.72073516 SOL at the current one. So the extend needs **no
+142,344 bytes need only 0.72398636 SOL at the current one. So the extend needs **no
 rent top-up**, just the fee. The upgrade then normalizes ProgramData to the current
-minimum and spills the excess to the fee payer, ending at 0.72073516 SOL with
-about 0.0280 SOL returned. Re-read the sysvar before running: if the rate moves
-back up, the top-up reaches 0.23870016 SOL and the authority must cover it.
+minimum and spills the excess to the fee payer, ending at 0.72398636 SOL with
+about 0.0248 SOL returned. Re-read the sysvar before running: if the rate moves
+back up, the top-up reaches 0.24315456 SOL and the authority must cover it.
 
 ### 3. The fee payer funds a full-size buffer transiently
 
 `solana program deploy` writes to a buffer that must be rent-exempt at the new
-program size — 0.72069452 SOL at the current rate — refunded to the spill account
+program size — 0.72394572 SOL at the current rate — refunded to the spill account
 when the upgrade lands. The fee payer must hold that much even though the net
 cost is only fees.
 
@@ -238,8 +238,8 @@ Then the deploy below, where `-k` is the fee payer and the authority signs
 separately. `extend` cannot shrink an account, so an oversized extend is
 permanent — it costs rent, not correctness, but the exact-fit property is gone.
 
-**Full build at `ca9d271`:** 141,704 bytes, `EXTRA = 34296`, sha256
-`cc1b067901f2fb198dcd07f2bce07b58118a04e7c5a51dfe28f8499e403ee01b`. Re-measure
+**Full build at `d6bdc39`:** 142,344 bytes, `EXTRA = 34936`, sha256
+`247bd5e157089723a12935b820f6b374f583e033feb9aae2c94e0fa9abc093c0`. Re-measure
 rather than reusing those numbers; they move with every build.
 
 ### Rehearsal on a local validator
@@ -253,7 +253,7 @@ U="-u http://127.0.0.1:8899"
 # fresh payer / authority / program keypairs, airdrop both, then:
 solana program deploy <audited 107408-byte artifact> --program-id prog.json \
   --upgrade-authority authority.json -k payer.json $U
-solana program extend <PROG> 34296 -k authority.json $U
+solana program extend <PROG> 34936 -k authority.json $U
 solana program deploy target/deploy/intent_factory.so --program-id <PROG> \
   --upgrade-authority authority.json -k payer.json $U \
   --with-compute-unit-price 50000 --use-rpc --max-sign-attempts 30
@@ -261,7 +261,7 @@ solana program dump <PROG> onchain.so $U && shasum -a 256 onchain.so
 ```
 
 At the validator's 6960 rate the extend costs `EXTRA × 6960` lamports plus the
-fee (0.23870016 SOL for the full build); the upgrade costs the payer only fees,
+fee (0.24315456 SOL for the full build); the upgrade costs the payer only fees,
 with the buffer rent returned. Confirm that the dumped bytes equal the local
 artifact and that the authority survived unchanged.
 
@@ -401,7 +401,7 @@ with a hook program set. Rehearse on devnet first.
 | Program id | `5fXnAjoWPjxoJH7DXvu8ZoBn1tGqrVKqm2CGN6yzLAZh` |
 | ProgramData address | `DDdxaqNsP1HJwa4GxYbi5hCm7BGZzj7J5eAZmEMyXe5w` |
 | Deployed | slot `453842501`, 2026-10-06, signature `uRdNdP7xKLe6GpHu4pG3whP4AVAFansb5CK2mM32dTE8EqLed7VZecVV2PCwzQ9zQBLpwKauYirAL4zSQBAnwBD` |
-| Bytes | the bridge-only build of `7654c75`: 115,264 bytes, sha256 `226225c68fa939eec3e0f78ac390a8c59c4be6d48143ae7e194c6f339a6385a4`, exact fit, byte-identical on chain. The current bridge-only build in [Builds](#builds) is not deployed; it ships with the EXBE-608 change |
+| Bytes | the bridge-only build of `7654c75`: 115,264 bytes, sha256 `226225c68fa939eec3e0f78ac390a8c59c4be6d48143ae7e194c6f339a6385a4`, exact fit, byte-identical on chain. The current bridge-only build in [Builds](#builds), which adds the EXBE-608 refund horizon, is not deployed yet |
 | Upgrade authority | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy`, an open decision (see [Bridge program authority](#bridge-program-authority)) |
 | Program keypair | `deploy-keys/intent_factory-bridge-5-keypair.json` (gitignored) |
 | Held in ProgramData | 0.58641996 SOL, recoverable via close |

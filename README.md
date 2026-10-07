@@ -346,12 +346,12 @@ the destination chain, so it binds the carrier instruction it is about to run. I
    account.
 2. **`CarrierFacts`.** The decoder's only output (`src/bridge/facts.rs`) and the single interface
    between carrier modules and the policy: input token and amount, destination terms, promised output,
-   destination-call flag, account slots, custody account, refund recipient, and the order's deadlines
-   (carried, not checked). A decoder is given only the carrier's
+   destination-call flag, account slots, custody account, refund recipient, and when the carrier's
+   refund opens. A decoder is given only the carrier's
    bytes and accounts plus the verified source mint and token program; it is never told which account
    is the PDA or the executor and never sees the rates.
-3. **Policy bind.** `policy::bind` (`src/bridge/policy.rs`) checks `CarrierFacts` against the intent,
-   with the same code for every carrier.
+3. **Policy bind.** `policy::bind` (`src/bridge/policy.rs`) checks `CarrierFacts` against the intent
+   and the carrier's registry entry, with the same code for every carrier.
 4. **Commitment.** The deposit address is re-derived from the committed fields, with the destination
    terms taken from the decoded carrier bytes, and must equal the `pda` account.
 5. **CPI execution.** Every CPI runs in order, signed by the intent PDA, under
@@ -382,6 +382,7 @@ the destination chain, so it binds the carrier instruction it is about to run. I
 | Carrier accounts: the carrier debits the PDA and `pda_ata`, names the intent's mint and token program, and has the executor as rent payer | `CarrierAccountMismatch` |
 | No destination call | `MalformedCarrierData` |
 | Refund recipient: a carrier refunds an unfilled order to the PDA or `funder`, never the executor (lifiIntents refunds its `user`, which must be the PDA) | `CarrierDataMismatch` |
+| Refund horizon: the carrier's refund opens at most its registry entry's `max_refund_horizon` after execution (lifiIntents: 3 days) | `BridgeRefundHorizonTooLong` |
 | Custody account: the carrier credits the escrow account derived from its own bytes | `CustodyAccountMismatch` |
 | Custody amount: the escrow receives exactly the amount the carrier declared | `CustodyDeltaMismatch` |
 | Drain: `pda_ata` ends empty and the PDA holds no lamports | `FromAtaNotEmpty`, `SolSourcePdaNotDrained` |
@@ -403,6 +404,7 @@ Every `execute_bridge` must make exactly one CPI to it.
 | Program | `LiFiRp8RM7nJUZyUYC9FPPpDr7sAy5XPfBN6ABzBgT7` (LI.FI OIF `InputSettlerEscrow`) |
 | Instruction | `open(order: StandardOrder)`, discriminator `e4dc9b47c7bd3c2d`, 11 inner accounts |
 | Refund | an unfilled order refunds to its `user`, which must be the intent PDA |
+| Refund horizon | 3 days, as on EVM (D43). `refund_after` is `expires`: the settler's permissionless `refund` succeeds from that second on. Its `refund_on_non_fill` opens earlier but needs an oracle attestation |
 | Custody | `ATA(order_context, mint, from_program)`, where `order_context = PDA(["order_context", keccak256(borsh(order))])` under the carrier program |
 | Bound inner accounts (0-based, callee not counted) | `0` sponsor = executor, `1` user = intent PDA, `3` user token = `pda_ata`, `4` order_context = PDA derived from the order, `6` escrow = custody, `7` mint = intent mint, `8` token program = `from_program` |
 | Decoder | `src/bridge/carriers/lifi_intents.rs` |
@@ -596,9 +598,9 @@ than the recovered mint, or a `funder_ata` other than `ATA(funder, mint, from_pr
 - **Destinations without the pinned settlement contracts.** An order must name the pinned output oracle
   and output settler, both EVM addresses; any other is refused (`CarrierDataMismatch`).
 - **Orders with other than exactly one output, and destination calls.** The decoder refuses both.
-- **On-chain checks of some order fields.** `fill_deadline` and `expires` are enforced by the carrier's
-  settler, not by this program. The order `nonce` and the filler and start time inside an
-  exclusive-filler `context` are not checked.
+- **On-chain checks of some order fields.** The program bounds `expires`, through the refund horizon,
+  but not `fill_deadline`, which the carrier's settler enforces. The order `nonce` and the filler and
+  start time inside an exclusive-filler `context` are not checked.
 - **Proof of delivery.** The program binds the output the carrier promises (`outputs[0].amount`). It
   does not see what arrives on the destination chain.
 - **Recovery from carrier escrow.** `refund_foreign_bridge` recovers only what the PDA holds. Funds in
@@ -650,6 +652,7 @@ Custom errors (`ProgramError::Custom(N)`):
 | `32` | `CustodyAccountMismatch`       | `execute_bridge`: the carrier's custody account is not the one derived from the route |
 | `33` | `CustodyDeltaMismatch`         | `execute_bridge`: custody received a different amount than declared       |
 | `34` | `BridgeOutputBelowMin`         | `execute_bridge`: the carrier promises less destination output per unit taken than the committed rate (`min_out_rate`) |
+| `35` | `BridgeRefundHorizonTooLong`   | `execute_bridge`: the carrier's refund opens later after execution than its registry entry's `max_refund_horizon` |
 
 Non-custom Solana errors used:
 

@@ -134,11 +134,12 @@ The captured sponsored route (`tests/fixtures/lifi_intents_open_sponsored.bin`),
 | `open` instruction data | 393 B, 12 accounts (callee + 11), two overrides: the sponsor and the PDA |
 | Fee `TransferChecked` | 10 B, 5 accounts, one override: the PDA |
 | `execute_bridge` ix data | 452 B = 35 + (4 + 2·2 + 393) + (4 + 2·1 + 10) |
-| Compute units | 121,390 for the `open` alone under Mollusk (`execute_bridge_opens_a_lifi_intents_order`) |
+| Compute units | 121,546 for the `open` alone under Mollusk (`execute_bridge_opens_a_lifi_intents_order`), 156 of them the refund-horizon bind and its clock read |
 
 On mainnet, the first funded execution on the live program (`3dn2pp8D…`, slot 453852532, 6 USDC
-Solana → Arbitrum), measured on the deployed build (`226225c6…`). This head changes no wire byte; it
-only removes checks.
+Solana → Arbitrum), measured on the deployed build (`226225c6…`). This head changes no wire byte: it
+removes checks that could not fire and adds the refund-horizon bind, which reads the clock through a
+syscall rather than an account.
 
 | | |
 |---|---|
