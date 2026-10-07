@@ -6,8 +6,8 @@
 //! mint and floors, the PDA in the slots the carrier debits, the executor paying
 //! the carrier's rent, and the custody slot holding the account the decoder
 //! derived. The order of the checks is part of the contract — it is what the
-//! tamper suite pins — so a new check is appended where its code lands today
-//! rather than inserted ahead of an existing one.
+//! tamper suite pins — so a new check goes after the existing ones rather than
+//! ahead of them.
 
 use pinocchio::{error::ProgramError, Address};
 
@@ -118,9 +118,9 @@ pub fn bind<A: InnerAccounts + ?Sized>(
         return Err(IntentSolverError::CustodyAccountMismatch.into());
     }
 
-    // The time words are reported, not bound (EXBE-615): the settler enforces
-    // its own fill window and refund gate, and no two carriers share deadline
-    // semantics, so a generic rule here would have been carrier-shaped.
+    // The time words are reported, not bound: the settler enforces its own
+    // fill window and refund gate, and no two carriers share deadline
+    // semantics, so a generic rule here would be carrier-shaped.
 
     // Under `Filled` a non-fill refunds the carrier's input to this recipient,
     // so it must be the vault the depositor's recovery path reads from.
@@ -357,7 +357,7 @@ mod tests {
     }
 
     /// The time words are facts the decoder reports, not rules the policy
-    /// applies (EXBE-615): the settler enforces its own window.
+    /// applies: the settler enforces its own window.
     #[test]
     fn time_words_are_reported_not_bound() {
         let fx = Fixture::new();

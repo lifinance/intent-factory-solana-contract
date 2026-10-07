@@ -580,9 +580,9 @@ pub fn execute_bridge_data(
     data
 }
 
-/// Builds an SPL-source `execute_bridge` instruction: the v1 header, the source
-/// ATA, then each CPI's accounts. Custody is the carrier's own account inside
-/// its slice; no header slot carries it.
+/// Builds an SPL-source `execute_bridge` instruction: the five header accounts
+/// (the source ATA last), then each CPI's accounts. Custody is the carrier's own
+/// account inside its slice.
 #[allow(clippy::too_many_arguments)]
 pub fn build_execute_bridge_instruction(
     program_id: Pubkey,

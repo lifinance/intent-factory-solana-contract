@@ -353,7 +353,7 @@ fn execute_bridge_opens_a_lifi_intents_order() {
 }
 
 /// The production shape: LiFi's fee is taken from the source ATA before the
-/// carrier pulls the rest, so `amount_in` exceeds what reaches the escrow.
+/// carrier pulls the rest, so the deposit exceeds what reaches the escrow.
 #[test]
 fn execute_bridge_allows_a_fee_cpi_alongside_the_carrier() {
     const FEE: u64 = 50_000;
@@ -552,15 +552,15 @@ fn refuses_an_output_amount_beyond_u128_on_the_wire() {
     scenario.expect_err(IntentSolverError::MalformedCarrierData);
 }
 
-/// The settler's own refusals for the two deadline rules this program no longer
-/// applies (EXBE-615). Anchor error numbers from the fixture ELF, observed on
-/// 2026-09-23: `TimestampPassed` ("Fill or expiry has passed") and
+/// The settler's own refusals for the two deadline rules it enforces and this
+/// program does not. Anchor error numbers from the fixture ELF:
+/// `TimestampPassed` ("Fill or expiry has passed") and
 /// `FillDeadlineAfterExpiry` ("Fill deadline is after expiry").
 const SETTLER_TIMESTAMP_PASSED: u32 = 6017;
 const SETTLER_FILL_DEADLINE_AFTER_EXPIRY: u32 = 6014;
 
-/// Codes 30 and 31 are reserved since the program stopped reading deadlines
-/// (EXBE-615); neither may ever surface again.
+/// Codes 30 and 31 are reserved: the program reads no deadlines, so neither
+/// may surface.
 fn assert_not_a_reserved_deadline_code(result: &ProgramResult) {
     for reserved in [
         IntentSolverError::BridgeDeadlineExpired,
@@ -573,7 +573,7 @@ fn assert_not_a_reserved_deadline_code(result: &ProgramResult) {
     }
 }
 
-/// The program reads no clock (EXBE-615): an order whose fill window has closed
+/// The program reads no clock: an order whose fill window has closed
 /// is forwarded and the settler applies its own window. The pinned outcome is
 /// the settler's `TimestampPassed`, observed against the fixture ELF; the CPI
 /// fails before any value moves.
@@ -739,7 +739,7 @@ fn refuses_a_sponsor_that_is_not_the_executor() {
 
 /// Custody is the carrier's own account, re-derived from the order bytes, so
 /// substituting the account at that slot is refused before a single lamport
-/// moves. There is no header slot to point elsewhere.
+/// moves. The caller has no account to point elsewhere.
 #[test]
 fn refuses_a_substituted_custody_account() {
     let mut scenario = Scenario::new();
@@ -981,7 +981,7 @@ fn refuses_a_zero_pull() {
 }
 
 // ---------------------------------------------------------------------------
-// Trust roots (EXBE-607)
+// Trust roots
 // ---------------------------------------------------------------------------
 
 /// The oracle triple is pinned in the lifiIntents arm: an order naming another

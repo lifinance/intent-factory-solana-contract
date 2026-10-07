@@ -1,6 +1,6 @@
 //! Fixed-point rates for the v2 floors, and the exact comparisons that apply them.
 //!
-//! A v2 intent commits to two rates rather than two amounts (see `commitment`):
+//! A v2 intent commits to two fixed-point rates (see `commitment`):
 //! `min_in_rate`, the share of the vault balance the carrier must take, and
 //! `min_out_rate`, the destination output it must promise per raw unit it takes.
 //! Both are fixed-point over [`RATE_SCALE`] (`1e18`): the stored integer is
@@ -150,8 +150,8 @@ mod tests {
     }
 
     /// A deposit a quarter larger: the input floor scales to `ceil(D · 0.9975)`,
-    /// the output floor to `ceil(X · rate)`, and the reference-level amounts no
-    /// longer pass.
+    /// the output floor to `ceil(X · rate)`, and the reference-level amounts do
+    /// not pass.
     #[test]
     fn floors_scale_with_the_deposit() {
         const D: u64 = 25_000_000;

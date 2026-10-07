@@ -15,13 +15,13 @@
 //!
 //! Variant 3 is SPL-only. A native-SOL v2 intent is never executed — its carrier
 //! would have to name an SPL mint, and there is no ATA to bind — so a System
-//! `from_program` is refused before the CPI section is read. Native SOL on a v2
-//! vault is recovered through `refund_foreign_bridge`.
+//! `from_program` is refused before the CPI section is read, and such a vault is
+//! recovered through `refund_foreign_bridge`.
 //!
 //! The two floors it enforces are proportional (`bridge::ratio`): the carrier
 //! must take a committed share of what the vault holds and promise a committed
-//! output per unit it takes, so a larger deposit buys a larger pull and a larger
-//! promise rather than a larger surplus for the executor to route.
+//! output per unit it takes, so a larger deposit obliges a larger pull and a
+//! larger promise.
 //!
 //! Numbered to match `execute.rs` block for block, so the two read side by side.
 
@@ -166,10 +166,10 @@ pub fn execute_bridge(
     let pda_signers = [Signer::from(&pda_seed_arr)];
 
     // ---- 7. Custody: the carrier's own account, re-derived from its bytes ----------------
-    // No header slot carries custody. The decoder derived the account the
+    // Custody is not a header account. The decoder derived the account the
     // carrier credits and `bind` proved the slot holds it; re-reading the slot
-    // here ties the account snapshotted below to that proof — one fewer index
-    // on the wire and nothing the caller can point elsewhere.
+    // here ties the account snapshotted below to that proof, so the caller has
+    // nothing to point elsewhere.
     let custody = carrier_accounts
         .get(bound.custody_slot)
         .ok_or(IntentSolverError::CarrierAccountMismatch)?;
@@ -198,9 +198,9 @@ pub fn execute_bridge(
         return Err(IntentSolverError::FromAtaNotEmpty.into());
     }
 
-    // The inherited drain invariant (README, "Known limitation"): dust on the PDA
-    // fails the execution rather than being left behind, and is swept through
-    // `refund_foreign_bridge`'s SOL path.
+    // The drain invariant `execute` also enforces (README, "What v2 does not
+    // support"): lamports on the PDA fail the execution unless a route CPI moves
+    // them; otherwise `refund_foreign_bridge`'s SOL path recovers them.
     if pda.lamports() != 0 {
         return Err(IntentSolverError::SolSourcePdaNotDrained.into());
     }

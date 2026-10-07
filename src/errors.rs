@@ -23,13 +23,13 @@ pub enum IntentSolverError {
     DuplicateTransferDestination = 17,
     SignerNotWritable = 18,
     // --- execute_bridge (variant 3) ------------------------------------------
-    // Appended, never renumbered: the codes are the wire contract with the TS
+    // Fixed and never renumbered: the codes are the wire contract with the TS
     // client and the README error table.
     /// `flags` carries a bit other than `FLAG_PERPETUAL`, or a perpetual intent
     /// carries a non-zero nonce.
     InvalidBridgeFlags = 19,
-    /// Reserved: raised by the hint machinery removed with EXBE-615 stage 2
-    /// (2026-09-23). Unreachable, kept so codes are never renumbered.
+    /// Reserved: never raised. Assigned so that no other error takes its
+    /// number.
     InvalidHintMask = 20,
     /// Reserved: see `InvalidHintMask`.
     HintNotAllowed = 21,
@@ -44,19 +44,19 @@ pub enum IntentSolverError {
     UnknownCarrierInstruction = 25,
     /// The carrier instruction data does not match the layout this arm decodes.
     MalformedCarrierData = 26,
-    /// A decoded carrier field contradicts the intent (source, mint, origin) or
-    /// a trust root its decoder pins (oracle, settler).
+    /// A decoded carrier field contradicts the intent (input token, refund
+    /// recipient), the carrier's own accounts or origin, or a pinned trust root.
     CarrierDataMismatch = 27,
     /// A carrier CPI account slot is not the account the intent requires.
     CarrierAccountMismatch = 28,
     /// The carrier takes less than the committed share of the vault balance
     /// (`min_in_rate`), or nothing at all.
     BridgeAmountBelowMin = 29,
-    /// Reserved: the fill-deadline check was removed (EXBE-615, 2026-09-22).
-    /// Unreachable, kept so codes are never renumbered.
+    /// Reserved: never raised. Assigned so that no other error takes its
+    /// number.
     BridgeDeadlineExpired = 30,
-    /// Reserved: the deadline-order check was removed (EXBE-615, 2026-09-22).
-    /// Unreachable, kept so codes are never renumbered.
+    /// Reserved: never raised. Assigned so that no other error takes its
+    /// number.
     BridgeDeadlineOrder = 31,
     /// The custody account slot is not the account derived from the route.
     CustodyAccountMismatch = 32,

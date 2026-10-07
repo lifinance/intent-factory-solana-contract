@@ -149,9 +149,9 @@ pub struct RefundBridgePrefix {
     pub nonce: u64,
     pub min_in_rate: u64,
     pub min_out_rate: u128,
-    /// The intent's bound mint (the System program id for a SOL intent).
-    /// Identifies the PDA; independent of the asset being recovered — v1's rule,
-    /// unchanged.
+    /// The mint the intent hashes (the `pda_ata` mint for an executable intent).
+    /// Identifies the PDA; independent of the asset being recovered, as in
+    /// `refund_foreign`.
     pub bound_mint: Address,
     pub terms: Terms,
 }
@@ -353,7 +353,7 @@ mod tests {
     }
 
     /// The two v2 parsers must agree, byte for byte, on what a flag/nonce pair
-    /// means. They share `read_v2_head`; this pins that they still do.
+    /// means. They share `read_v2_head`; this pins that they agree.
     #[test]
     fn both_v2_parsers_agree_on_the_head() {
         for flags in 0u8..=u8::MAX {

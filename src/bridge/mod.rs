@@ -11,7 +11,7 @@
 //!   deliver anywhere other than what the depositor was promised produces a
 //!   different address and cannot be executed. See `commitment`.
 //! * **Custody** — the account the carrier credits is re-derived from the same
-//!   bytes and the existing balance-delta machinery asserts the funds arrived
+//!   bytes and the balance-delta checks `execute` uses assert the funds arrived
 //!   there. See each decoder's `expected_custody`, which `policy::bind` asserts.
 //!
 //! The two halves meet in `facts`: a carrier decoder (`carriers`) owns shape and
@@ -21,8 +21,8 @@
 //!
 //! Neither proof names a carrier in the commitment: the decoder is chosen by the
 //! program id of the one registered carrier CPI in the batch, so a bundle stays
-//! free to route through any admitted carrier at solve time — the same latitude
-//! the EVM side has, with a stronger on-chain check than it can make.
+//! free to route through any admitted carrier at solve time; the commitment
+//! binds what is delivered, never which carrier delivers it.
 
 pub mod carriers;
 pub mod commitment;

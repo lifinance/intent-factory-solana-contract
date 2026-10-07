@@ -61,8 +61,8 @@ pub const FLAG_PERPETUAL: u8 = 1;
 /// Normalized across carriers on purpose: this is what the *user* asked for
 /// (where the value goes, to whom, in what asset), never a carrier's internal
 /// plumbing. Carrier-specific pins (oracles, settlers, provers) are deliberately
-/// absent — each carrier's decoder pins them as code constants (EXBE-607), and
-/// hashing them here would make the deposit address carrier-specific.
+/// absent — each carrier's decoder pins them as code constants, and hashing
+/// them here would make the deposit address carrier-specific.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Terms {
     pub dest_chain_id: u64,
@@ -291,10 +291,10 @@ mod tests {
         )
     }
 
-    /// Known-answer test: freezes the v2 intent-hash preimage layout. The SDK
-    /// (EXBE-600) reproduces this vector; any change here is a breaking protocol
-    /// change that strands every deposit address already handed out. Re-pinned
-    /// 2026-09-23 when `amount_in` left the preimage (EXBE-615, 197 → 189 bytes).
+    /// Known-answer test: freezes the v2 intent-hash preimage layout. The
+    /// TypeScript SDK reproduces this vector; any change here is a breaking
+    /// protocol change that strands every deposit address already handed out:
+    /// the 189-byte preimage is the wire contract.
     #[test]
     fn known_answer_vector_hash_v2() {
         let expected: [u8; 32] = [
@@ -477,8 +477,8 @@ mod tests {
 
     /// `commit_v2` must be exactly the composition of the three pinned
     /// primitives, with the custody slot being the program id and nothing else.
-    /// This is the pin for a convention that used to live only as a positional
-    /// argument at each call site.
+    /// This pins the convention in one place, so no call site passes the custody
+    /// slot by position.
     #[test]
     fn commit_v2_pins_the_custody_slot_to_the_program_id() {
         let program_id = addr(0x99);

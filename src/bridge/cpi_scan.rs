@@ -11,9 +11,9 @@
 //! `execute.rs`'s inlined parser — deliberately, per the policy recorded in
 //! `parser_mirror.rs`: the audited instruction is never refactored to share code.
 //! The accept/reject set is identical to `execute`'s; only the *timing* differs,
-//! and strictly in the safe direction, because the self-CPI check, the callee
-//! denylist and the exact-consumption check all now run before the first
-//! `invoke_signed` rather than between invocations.
+//! and strictly in the safe direction: the self-CPI check, the callee denylist
+//! and the exact-consumption check all run before the first `invoke_signed`
+//! here, where `execute` runs them between invocations.
 //!
 //! `parser_mirror` pins `execute`'s framing off-chain; `proptest_bridge` pins
 //! this one against that same mirror, so the two parsers cannot silently diverge.

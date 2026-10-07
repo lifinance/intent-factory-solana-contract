@@ -590,7 +590,7 @@ fn vectors_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2-vectors.json")
 }
 
-/// The committed vectors are exactly what this harness encodes today, and every
+/// The committed vectors are exactly what this harness encodes, and every
 /// one of them executes. `UPDATE_VECTORS=1` rewrites the file instead of
 /// comparing, for a deliberate layout change.
 #[test]

@@ -11,14 +11,14 @@
 //! Two conventions carry error codes and hold for every decoder:
 //!
 //! * A decoder compares its bytes only against **its own** inner account list
-//!   and [`DecodeCtx`]. It never sees the intent PDA, the executor or the floors
-//!   — `DecodeCtx` has two fields on purpose — so a mismatch it reports is the
-//!   carrier contradicting itself, and a mismatch with the intent is always the
-//!   policy's to report.
+//!   and [`DecodeCtx`]. It is never told which account is the intent PDA or the
+//!   executor and never sees the floors — `DecodeCtx` has two fields on purpose —
+//!   so a mismatch it reports is the carrier contradicting itself, and a
+//!   mismatch with the intent is always the policy's to report.
 //! * `expected_custody` is derived from `ctx.mint`, the verified source mint,
 //!   never from the decoded input token. A tampered token word therefore
-//!   surfaces as `CarrierDataMismatch` at the policy, as it did before the
-//!   split, rather than as a custody mismatch during decoding.
+//!   surfaces as `CarrierDataMismatch` at the policy rather than as a custody
+//!   mismatch during decoding.
 
 use pinocchio::{error::ProgramError, AccountView, Address};
 
@@ -29,7 +29,7 @@ use crate::bridge::commitment::Terms;
 /// `Filled`: a third party decides whether to deliver, so the carrier carries a
 /// refund recipient and time words, and the policy binds the recipient.
 /// `Final`: the source call irrevocably obligates the protocol and no refund
-/// word exists. No admitted carrier is `Final` today; the variant exists so the
+/// word exists. No admitted carrier is `Final`; the variant exists so the
 /// policy states both rules rather than assuming one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settlement {
@@ -81,8 +81,8 @@ pub struct CarrierFacts {
     pub expected_custody: Address,
 
     // Failure layer (`Filled`). Reported by the decoder; the policy binds the
-    // refund recipient. The time words are not checked on-chain (EXBE-615):
-    // the settler enforces its own window.
+    // refund recipient. The time words are not checked on-chain: the settler
+    // enforces its own window.
     pub refund_recipient: Address,
     pub fill_deadline: u64,
     pub refund_after: u64,

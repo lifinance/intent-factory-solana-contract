@@ -4,7 +4,7 @@
 //! A carrier is admitted by adding its module here, its program id to
 //! [`REGISTERED_CARRIERS`] and its arm to [`decode_carrier`]. `cpi_scan::bind_accounts`
 //! refuses a batch unless exactly one CPI targets a member of that set, so the
-//! registry is also the gate on which programs `execute_bridge` will ever sign for.
+//! registry is also the set of programs `execute_bridge` accepts as a carrier.
 
 pub mod lifi_intents;
 
@@ -82,7 +82,7 @@ mod tests {
     /// Every field of the lifiIntents fact sheet is filled from the captured
     /// bytes: no zero refund word, no zero deadline, custody derived rather than
     /// read. A decoder that could not fill a field would not be admissible, so
-    /// this pins that today's coverage cannot silently loosen.
+    /// this pins that the coverage cannot silently loosen.
     #[test]
     fn the_lifi_intents_decoder_fills_every_fact() {
         let user = Address::new_from_array(word(8..40));

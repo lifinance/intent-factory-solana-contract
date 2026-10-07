@@ -92,9 +92,9 @@ pub fn read_u256_be_as_u64(rest: &[u8], cursor: &mut usize) -> Result<u64, Progr
 ///
 /// The carrier's promised output amount is a 32-byte big-endian word in raw
 /// destination-token units, which can exceed `u64` for 18-decimal tokens. The
-/// committed floor is a `u128`, so the word must fit one; refusing a larger value
-/// rather than truncating it keeps `outputs[0].amount >= min_out` a comparison
-/// between two numbers that mean the same thing.
+/// output rule (`ratio::output_meets_rate`) takes it as a `u128`, so the word
+/// must fit one; refusing a larger value rather than truncating it keeps the
+/// rule comparing the amount the carrier actually promised.
 pub fn read_u256_be_as_u128(rest: &[u8], cursor: &mut usize) -> Result<u128, ProgramError> {
     let word = read_bytes32(rest, cursor)?;
     let (high, low) = word.split_at(16);
