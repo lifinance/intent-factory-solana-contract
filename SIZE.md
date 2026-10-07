@@ -101,7 +101,7 @@ Rule of thumb:
 ## `execute_bridge` instruction bytes
 
 `execute_bridge` carries neither a salt — it is recomputed from the carrier's own bytes — nor the
-deposit amount, nor any term hint (EXBE-615 stage 2), so its data length is:
+deposit amount, so its data length is:
 
 ```text
 execute_bridge_ix_data_len = 35 + Σ_j (4 + 2·V_j + D_j)
@@ -110,9 +110,9 @@ execute_bridge_ix_data_len = 35 + Σ_j (4 + 2·V_j + D_j)
 - `35` = variant(1) + flags(1) + nonce(8) + min_in_rate(8) + min_out_rate(16) + cpi_count(1)
 - per CPI `j`: `acc_count(1) + override_count(1) + 2·V_j + inner_data_len(2) + D_j`
 
-Compared with `execute` (`43 + 8T + …`), the fixed prefix is 8 bytes smaller at `T = 1`: the 32-byte
-salt and the 8-byte amount are replaced by an 8-byte nonce, an 8-byte input share and a 16-byte output
-rate, and the transfer-check section is a single implicit slot rather than `8T` bytes of minimums.
+Compared with `execute` (`43 + 8T + …`), the fixed prefix is 16 bytes smaller at `T = 1` (35 against
+51): the 8-byte amount, the 32-byte salt, `transfer_nb` and the `8T` bytes of minimums give way to
+`flags`, an 8-byte nonce, an 8-byte input share and a 16-byte output rate.
 
 Account count:
 
@@ -124,23 +124,27 @@ The header is always five accounts (executor, pda, funder, from_program, pda_ata
 Custody is not a header slot — the program reads it from the carrier's own CPI slice, so it costs no extra
 account index.
 
-### Measured: lifiIntents, 20 USDC Solana → Base
+### Measured: lifiIntents
 
-From the captured sponsored route (`tests/fixtures/lifi_intents_open_sponsored.bin`), wrapped by
-`execute_bridge` with LiFi's fee transfer as a second CPI:
+The captured sponsored route (`tests/fixtures/lifi_intents_open_sponsored.bin`), wrapped by
+`execute_bridge` with LiFi's fee transfer as a second CPI, as the test suite builds it:
 
 | | |
 |---|---|
-| Carrier route as returned by `li.quest` | 1,171 B, 2 signers, 0 lookup tables |
-| `open` instruction data | 393 B, 12 accounts (callee + 11) |
-| Fee `TransferChecked` | 10 B, 5 accounts |
-| `execute_bridge` ix data | 468 B = 35 + (4+2+393) + (4+2+10) |
-| **Wrapped v0 transaction** | **1,115 B** — 117 B of headroom, no lookup table (`measure-wrap.mjs`, 2026-09-23) |
-| Compute units | 115,805 for the wrapped `open` alone under Mollusk (2026-09-23; 121,926 before EXBE-615); the bare `open` costs 51,609 on mainnet |
+| `open` instruction data | 393 B, 12 accounts (callee + 11), two overrides: the sponsor and the PDA |
+| Fee `TransferChecked` | 10 B, 5 accounts, one override: the PDA |
+| `execute_bridge` ix data | 452 B = 35 + (4 + 2·2 + 393) + (4 + 2·1 + 10) |
+| Compute units | 121,390 for the `open` alone under Mollusk (`execute_bridge_opens_a_lifi_intents_order`) |
 
-The wrap is *smaller* than the route it wraps: IF drops one transaction signature (the PDA signs
-through the CPI rather than the transaction), the ComputeBudget pair and the tracking instruction,
-which more than pays for the `execute_bridge` envelope.
+On mainnet, the first funded execution on the live program (`3dn2pp8D…`, slot 453852532, 6 USDC
+Solana → Arbitrum), measured on the deployed build (`226225c6…`). This head changes no wire byte; it
+only removes checks.
+
+| | |
+|---|---|
+| **v0 transaction** | **1,051 B** — 181 B of headroom; one signature, 11 static keys and one lookup table loading 7 more |
+| `execute_bridge` ix data | 491 B, five CPI blocks, 39 account metas |
+| Compute units | 138,183 for the whole transaction |
 
 ---
 

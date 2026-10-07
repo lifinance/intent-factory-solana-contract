@@ -345,9 +345,9 @@ the destination chain, so it binds the carrier instruction it is about to run. I
    against the carrier's own accounts and pinned constants, and derives the carrier's custody (escrow)
    account.
 2. **`CarrierFacts`.** The decoder's only output (`src/bridge/facts.rs`) and the single interface
-   between carrier modules and the policy: settlement kind, input token and amount, destination terms,
-   promised output, destination-call flag, expected account count and slots, custody account, refund
-   recipient, and the order's deadlines (carried, not checked). A decoder is given only the carrier's
+   between carrier modules and the policy: input token and amount, destination terms, promised output,
+   destination-call flag, account slots, custody account, refund recipient, and the order's deadlines
+   (carried, not checked). A decoder is given only the carrier's
    bytes and accounts plus the verified source mint and token program; it is never told which account
    is the PDA or the executor and never sees the rates.
 3. **Policy bind.** `policy::bind` (`src/bridge/policy.rs`) checks `CarrierFacts` against the intent,
@@ -379,9 +379,9 @@ the destination chain, so it binds the carrier instruction it is about to run. I
 | Input token: the carrier takes the intent's mint | `CarrierDataMismatch` |
 | Input floor: the carrier takes a non-zero amount, at least the `min_in_rate` share of the vault balance | `BridgeAmountBelowMin` |
 | Output floor: the carrier promises at least `min_out_rate` per unit taken | `BridgeOutputBelowMin` |
-| Carrier accounts: the expected count; the carrier debits the PDA and `pda_ata`, names the intent's mint and token program, and has the executor as rent payer | `CarrierAccountMismatch` |
+| Carrier accounts: the carrier debits the PDA and `pda_ata`, names the intent's mint and token program, and has the executor as rent payer | `CarrierAccountMismatch` |
 | No destination call | `MalformedCarrierData` |
-| Refund recipient: the order's `user` (who receives a carrier refund) is the intent PDA | `CarrierDataMismatch`, `CarrierAccountMismatch` |
+| Refund recipient: a carrier refunds an unfilled order to the PDA or `funder`, never the executor (lifiIntents refunds its `user`, which must be the PDA) | `CarrierDataMismatch` |
 | Custody account: the carrier credits the escrow account derived from its own bytes | `CustodyAccountMismatch` |
 | Custody amount: the escrow receives exactly the amount the carrier declared | `CustodyDeltaMismatch` |
 | Drain: `pda_ata` ends empty and the PDA holds no lamports | `FromAtaNotEmpty`, `SolSourcePdaNotDrained` |
@@ -402,7 +402,7 @@ Every `execute_bridge` must make exactly one CPI to it.
 | --- | --- |
 | Program | `LiFiRp8RM7nJUZyUYC9FPPpDr7sAy5XPfBN6ABzBgT7` (LI.FI OIF `InputSettlerEscrow`) |
 | Instruction | `open(order: StandardOrder)`, discriminator `e4dc9b47c7bd3c2d`, 11 inner accounts |
-| Settlement | `Filled`: a filler delivers, or the order refunds to its `user` |
+| Refund | an unfilled order refunds to its `user`, which must be the intent PDA |
 | Custody | `ATA(order_context, mint, from_program)`, where `order_context = PDA(["order_context", keccak256(borsh(order))])` under the carrier program |
 | Bound inner accounts (0-based, callee not counted) | `0` sponsor = executor, `1` user = intent PDA, `3` user token = `pda_ata`, `4` order_context = PDA derived from the order, `6` escrow = custody, `7` mint = intent mint, `8` token program = `from_program` |
 | Decoder | `src/bridge/carriers/lifi_intents.rs` |
@@ -602,7 +602,8 @@ than the recovered mint, or a `funder_ata` other than `ATA(funder, mint, from_pr
 - **Proof of delivery.** The program binds the output the carrier promises (`outputs[0].amount`). It
   does not see what arrives on the destination chain.
 - **Recovery from carrier escrow.** `refund_foreign_bridge` recovers only what the PDA holds. Funds in
-  the carrier's escrow come back only through the carrier's own refund, which is bound to the PDA.
+  the carrier's escrow come back only through the carrier's own refund, which goes to the PDA or the
+  funder (lifiIntents: the PDA).
 - **Untrusted executors.** The executor is trusted, as in v1 (see
   [executor trust model](#executor-trust-model-surplus-and-output-asset)). Companion CPIs are not
   allowlisted and are signed by the PDA. The part of the deposit the carrier does not take, and the PDA's
