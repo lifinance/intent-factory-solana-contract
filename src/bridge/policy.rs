@@ -12,16 +12,19 @@
 use pinocchio::{error::ProgramError, Address};
 
 use crate::bridge::commitment::Terms;
-use crate::bridge::facts::{CarrierFacts, InnerAccounts, Settlement};
+use crate::bridge::facts::{CarrierFacts, InnerAccounts};
 use crate::bridge::ratio::{input_meets_rate, output_meets_rate};
 use crate::errors::IntentSolverError;
 
-/// What the policy compares the facts against. Everything here is already
-/// proven by the caller: `pda` is the address being derived, `mint` came from
-/// `verify_spl_source_ata`, and `executor` signed the transaction.
+/// What the policy compares the facts against. `mint` came from
+/// `verify_spl_source_ata` and `executor` signed the transaction; `pda` and
+/// `funder` are proven by the address derivation that follows `bind`, so a
+/// substituted one fails `InvalidPda`.
 pub struct BindCtx<'a> {
     pub executor: &'a Address,
     pub pda: &'a Address,
+    /// The refund wallet the intent commits to.
+    pub funder: &'a Address,
     /// The intent's source ATA, proven canonical by `verify_spl_source_ata`.
     pub pda_ata: &'a Address,
     pub mint: &'a Address,
@@ -118,9 +121,11 @@ pub fn bind<A: InnerAccounts + ?Sized>(
     // fill window and refund gate, and no two carriers share deadline
     // semantics, so a generic rule here would be carrier-shaped.
 
-    // Under `Filled` a non-fill refunds the carrier's input to this recipient,
-    // so it must be the vault the depositor's recovery path reads from.
-    if facts.settlement == Settlement::Filled && facts.refund_recipient != *ctx.pda {
+    // A non-fill refunds the carrier's input to this recipient. It must be the
+    // vault, where the depositor's recovery path reads, or the refund wallet the
+    // intent commits to, and never the executor.
+    let refund = &facts.refund_recipient;
+    if (refund != ctx.pda && refund != ctx.funder) || refund == ctx.executor {
         return Err(IntentSolverError::CarrierDataMismatch.into());
     }
 
@@ -147,6 +152,7 @@ mod tests {
     const MINT: u8 = 4;
     const TOKEN_PROGRAM: u8 = 5;
     const CUSTODY: u8 = 6;
+    const FUNDER: u8 = 7;
 
     /// Eleven inner accounts laid out like the lifiIntents `open` list.
     fn accounts() -> [Address; 11] {
@@ -167,7 +173,6 @@ mod tests {
 
     fn facts() -> CarrierFacts {
         CarrierFacts {
-            settlement: Settlement::Filled,
             input_token: addr(MINT),
             input_amount: 100,
             dest_chain_id: 8453,
@@ -193,6 +198,7 @@ mod tests {
     struct Fixture {
         executor: Address,
         pda: Address,
+        funder: Address,
         pda_ata: Address,
         mint: Address,
         token_program: Address,
@@ -203,6 +209,7 @@ mod tests {
             Fixture {
                 executor: addr(EXECUTOR),
                 pda: addr(PDA),
+                funder: addr(FUNDER),
                 pda_ata: addr(PDA_ATA),
                 mint: addr(MINT),
                 token_program: addr(TOKEN_PROGRAM),
@@ -213,6 +220,7 @@ mod tests {
             BindCtx {
                 executor: &self.executor,
                 pda: &self.pda,
+                funder: &self.funder,
                 pda_ata: &self.pda_ata,
                 mint: &self.mint,
                 from_program: &self.token_program,
@@ -399,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_refund_recipient_other_than_the_vault() {
+    fn refuses_a_refund_recipient_other_than_the_vault_or_funder() {
         let fx = Fixture::new();
         let mut f = facts();
         f.refund_recipient = addr(0x77);
@@ -409,13 +417,34 @@ mod tests {
         );
     }
 
+    /// A carrier with its own refund-address field may refund the funder, the
+    /// refund wallet the intent commits to, directly.
     #[test]
-    fn final_settlement_binds_no_refund_recipient() {
+    fn accepts_the_funder_as_refund_recipient() {
         let fx = Fixture::new();
         let mut f = facts();
-        f.settlement = Settlement::Final;
-        f.refund_recipient = addr(0x77);
+        f.refund_recipient = addr(FUNDER);
         assert!(bind(&f, &fx.ctx(), &accounts()[..]).is_ok());
+    }
+
+    /// The executor never receives a refund: neither named as the recipient,
+    /// nor as a funder that is the executor.
+    #[test]
+    fn refuses_the_executor_as_refund_recipient() {
+        let fx = Fixture::new();
+        let mut f = facts();
+        f.refund_recipient = addr(EXECUTOR);
+        assert_eq!(
+            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
+            IntentSolverError::CarrierDataMismatch.into()
+        );
+
+        let mut fx = Fixture::new();
+        fx.funder = addr(EXECUTOR);
+        assert_eq!(
+            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
+            IntentSolverError::CarrierDataMismatch.into()
+        );
     }
 
     /// Two faults at once resolve to the earlier check's code: the tamper suite
@@ -429,6 +458,15 @@ mod tests {
         assert_eq!(
             err_of(bind(&f, &fx.ctx(), &accounts()[..])),
             IntentSolverError::CarrierDataMismatch.into()
+        );
+
+        // The refund rule runs last: a substituted custody slot is reported first.
+        let mut f = facts();
+        f.expected_custody = addr(0x55);
+        f.refund_recipient = addr(0x77);
+        assert_eq!(
+            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
+            IntentSolverError::CustodyAccountMismatch.into()
         );
     }
 }

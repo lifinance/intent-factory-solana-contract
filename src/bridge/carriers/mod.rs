@@ -42,7 +42,7 @@ pub fn decode_carrier<A: InnerAccounts + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::facts::{Settlement, Slots};
+    use crate::bridge::facts::Slots;
     use crate::helpers::associated_token_address;
 
     /// The captured sponsored `open` (see `carriers/lifi_intents.rs`).
@@ -112,11 +112,6 @@ mod tests {
         let facts =
             decode_carrier(&lifi_intents::PROGRAM_ID, FIXTURE_OPEN, &accounts[..], &ctx).unwrap();
 
-        assert_eq!(facts.settlement, Settlement::Filled);
-        assert_eq!(
-            facts.settlement,
-            <lifi_intents::LifiIntents as CarrierDecoder>::SETTLEMENT
-        );
         assert_eq!(facts.input_token, mint);
         assert_eq!(facts.input_amount, 19_950_000);
         assert_eq!(facts.dest_chain_id, 8453);

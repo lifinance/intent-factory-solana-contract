@@ -129,6 +129,7 @@ pub fn execute_bridge(
     let ctx = BindCtx {
         executor: executor.address(),
         pda: pda.address(),
+        funder: funder.address(),
         pda_ata: pda_ata.address(),
         mint: &mint_pubkey,
         from_program: from_program.address(),

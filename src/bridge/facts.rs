@@ -24,19 +24,6 @@ use pinocchio::{error::ProgramError, AccountView, Address};
 
 use crate::bridge::commitment::Terms;
 
-/// How the carrier settles when nobody fills.
-///
-/// `Filled`: a third party decides whether to deliver, so the carrier carries a
-/// refund recipient and time words, and the policy binds the recipient.
-/// `Final`: the source call irrevocably obligates the protocol and no refund
-/// word exists. No admitted carrier is `Final`; the variant exists so the
-/// policy states both rules rather than assuming one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Settlement {
-    Filled,
-    Final,
-}
-
 /// Where the carrier's own account list keeps the accounts the policy binds.
 /// Indices are into the inner accounts: the CPI block's callee is stripped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,8 +47,6 @@ pub struct Slots {
 /// admissible, rather than admitted with a hole the policy would have to skip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CarrierFacts {
-    pub settlement: Settlement,
-
     // Delivery layer.
     pub input_token: Address,
     /// What the carrier pulls; the custody delta must equal it exactly.
@@ -79,9 +64,9 @@ pub struct CarrierFacts {
     /// Re-derived from the bytes and `DecodeCtx`, never read off the accounts.
     pub expected_custody: Address,
 
-    // Failure layer (`Filled`). Reported by the decoder; the policy binds the
-    // refund recipient. The time words are not checked on-chain: the settler
-    // enforces its own window.
+    // Failure layer. Where a non-fill refunds the input, which the policy binds
+    // to the vault or the funder, and the order's time words, which are not
+    // checked on-chain: the settler enforces its own window.
     pub refund_recipient: Address,
     pub fill_deadline: u64,
     pub refund_after: u64,
@@ -138,12 +123,8 @@ impl InnerAccounts for [Address] {
 
 /// The contract a carrier decoder implements.
 ///
-/// A trait so a second carrier has a checklist rather than a pattern to imitate,
-/// and so its constants are compile-time facts of the decoder rather than values
-/// threaded through call sites.
+/// A trait so a second carrier has a checklist rather than a pattern to imitate.
 pub trait CarrierDecoder {
-    const SETTLEMENT: Settlement;
-
     /// Parses the carrier instruction and checks it against the carrier's own
     /// account list. Refuses malformed or self-contradicting input; never
     /// compares anything with the intent.

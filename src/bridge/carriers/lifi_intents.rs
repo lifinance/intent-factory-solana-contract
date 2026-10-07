@@ -30,9 +30,7 @@
 
 use pinocchio::{error::ProgramError, Address};
 
-use crate::bridge::facts::{
-    CarrierDecoder, CarrierFacts, DecodeCtx, InnerAccounts, Settlement, Slots,
-};
+use crate::bridge::facts::{CarrierDecoder, CarrierFacts, DecodeCtx, InnerAccounts, Slots};
 use crate::bridge::reader::{
     assert_consumed, read_bytes32, read_len_prefixed, read_u128_le, read_u256_be_as_u128,
     read_u256_be_as_u64, read_u32_le,
@@ -212,10 +210,6 @@ pub fn order_context(order_id: &[u8; 32]) -> Result<Address, ProgramError> {
 pub struct LifiIntents;
 
 impl CarrierDecoder for LifiIntents {
-    /// A filler decides whether to deliver; the order carries the refund user
-    /// and both deadlines.
-    const SETTLEMENT: Settlement = Settlement::Filled;
-
     /// Parses the order and checks it against the settler's own account list.
     ///
     /// The order must name, as its `user`, the account the settler debits, and
@@ -259,7 +253,6 @@ impl CarrierDecoder for LifiIntents {
             associated_token_address(&order_context, ctx.mint, ctx.from_program)?;
 
         Ok(CarrierFacts {
-            settlement: Self::SETTLEMENT,
             input_token: order.input_token,
             input_amount: order.input_amount,
             dest_chain_id: order.dest_chain_id,
@@ -276,6 +269,7 @@ impl CarrierDecoder for LifiIntents {
                 custody: acc::CUSTODY,
             },
             expected_custody,
+            // The settler refunds an unfilled order to its `user`.
             refund_recipient: order.user,
             fill_deadline: u64::from(order.fill_deadline),
             refund_after: u64::from(order.expires),
