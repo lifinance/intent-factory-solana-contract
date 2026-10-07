@@ -36,8 +36,9 @@ use crate::helpers::{is_cpi_program_denied, read_u16_le};
 /// Where one CPI block's pieces live, so the section is walked exactly once.
 ///
 /// Override pairs are referenced by offset rather than stored: 16 blocks × 32
-/// pairs would be 1 KiB of stack for data that is cheap to re-read, and
-/// `read_overrides` gives both passes one definition to disagree about.
+/// pairs would be 1 KiB of stack for data that is cheap to re-read.
+/// `scan_framing` validates every pair; `invoke_all` re-reads them through
+/// `read_overrides`.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct CpiBlock {
     pub acc_count: u8,
@@ -181,8 +182,9 @@ pub fn bind_accounts(
     Ok(Scan { framing, carrier })
 }
 
-/// Re-reads one block's `(pos, flags)` pairs. Shared by the scan and the invoke
-/// pass so the two can never read the overrides differently.
+/// Re-reads one block's `(pos, flags)` pairs for the invoke pass. `scan_framing`
+/// already refused any position outside the block, so the pairs are returned as
+/// written.
 pub fn read_overrides(
     rest: &[u8],
     block: &CpiBlock,
@@ -193,9 +195,6 @@ pub fn read_overrides(
     for pair in pairs.iter_mut().take(block.override_count as usize) {
         let pos = read_u8(rest, &mut cursor)?;
         let flags = read_u8(rest, &mut cursor)?;
-        if pos >= block.acc_count {
-            return Err(IntentSolverError::InvalidCpiAccountSpec.into());
-        }
         *pair = (pos, flags);
     }
 

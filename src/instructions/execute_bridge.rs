@@ -166,16 +166,11 @@ pub fn execute_bridge(
     let pda_signers = [Signer::from(&pda_seed_arr)];
 
     // ---- 7. Custody: the carrier's own account, re-derived from its bytes ----------------
-    // Custody is not a header account. The decoder derived the account the
-    // carrier credits and `bind` proved the slot holds it; re-reading the slot
-    // here ties the account snapshotted below to that proof, so the caller has
-    // nothing to point elsewhere.
+    // Custody is not a header account: `bind` proved this slot holds the account
+    // the carrier's own bytes derive, so the snapshot below reads that account.
     let custody = carrier_accounts
         .get(bound.custody_slot)
         .ok_or(IntentSolverError::CarrierAccountMismatch)?;
-    if custody.address() != &bound.expected_custody {
-        return Err(IntentSolverError::CustodyAccountMismatch.into());
-    }
 
     // ---- 8. Pre-snapshot the custody balance ---------------------------------------------
     // The escrow token account usually does not exist yet — the carrier creates

@@ -114,14 +114,11 @@ pub struct OpenOrder {
     pub order_id: [u8; 32],
 }
 
-/// `order_id = keccak256(borsh(order))` — the discriminator is not part of the
-/// preimage. Verified against the live `open`: the resulting id reproduces the
-/// settler's own `order_context` and `consumed_order` PDAs.
-pub fn order_id(inner_data: &[u8]) -> Result<[u8; 32], ProgramError> {
-    let body = inner_data
-        .get(8..)
-        .ok_or(IntentSolverError::UnknownCarrierInstruction)?;
-    Ok(solana_keccak_hasher::hashv(&[body]).to_bytes())
+/// `order_id = keccak256(borsh(order))`, over the instruction data after the
+/// discriminator. Verified against the live `open`: the resulting id reproduces
+/// the settler's own `order_context` and `consumed_order` PDAs.
+pub fn order_id(order_bytes: &[u8]) -> [u8; 32] {
+    solana_keccak_hasher::hashv(&[order_bytes]).to_bytes()
 }
 
 /// Walks the Borsh `StandardOrder` at its verified offsets. Pure: no account
@@ -134,51 +131,51 @@ pub fn order_id(inner_data: &[u8]) -> Result<[u8; 32], ProgramError> {
 /// The input oracle, output oracle and output settler must be the pinned
 /// production words, and the context empty or the exclusive-filler shape.
 pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
-    let discriminator = inner_data
-        .get(..8)
+    let (discriminator, order_bytes) = inner_data
+        .split_first_chunk::<8>()
         .ok_or(IntentSolverError::UnknownCarrierInstruction)?;
-    if discriminator != OPEN_DISCRIMINATOR {
+    if *discriminator != OPEN_DISCRIMINATOR {
         return Err(IntentSolverError::UnknownCarrierInstruction.into());
     }
 
-    let mut cursor = 8usize;
-    let user = read_address(inner_data, &mut cursor)?;
-    let _nonce = read_u128_le(inner_data, &mut cursor)?;
-    let origin_chain_id = read_u128_le(inner_data, &mut cursor)?;
-    let expires = read_u32_le(inner_data, &mut cursor)?;
-    let fill_deadline = read_u32_le(inner_data, &mut cursor)?;
+    let mut cursor = 0usize;
+    let user = read_address(order_bytes, &mut cursor)?;
+    let _nonce = read_u128_le(order_bytes, &mut cursor)?;
+    let origin_chain_id = read_u128_le(order_bytes, &mut cursor)?;
+    let expires = read_u32_le(order_bytes, &mut cursor)?;
+    let fill_deadline = read_u32_le(order_bytes, &mut cursor)?;
     // The source-side trust root: whose attestations the settler will honour.
-    if read_address(inner_data, &mut cursor)? != INPUT_ORACLE {
+    if read_address(order_bytes, &mut cursor)? != INPUT_ORACLE {
         return Err(IntentSolverError::CarrierDataMismatch.into());
     }
-    let input_token = read_address(inner_data, &mut cursor)?;
-    let input_amount = read_u64_le(inner_data, &mut cursor)?;
+    let input_token = read_address(order_bytes, &mut cursor)?;
+    let input_amount = read_u64_le(order_bytes, &mut cursor)?;
 
-    let outputs_len = read_u32_le(inner_data, &mut cursor)?;
+    let outputs_len = read_u32_le(order_bytes, &mut cursor)?;
     if outputs_len != 1 {
         return Err(IntentSolverError::MalformedCarrierData.into());
     }
 
     // The destination-side trust roots: the oracle that proves the fill and
     // the settler that pays it.
-    if read_bytes32(inner_data, &mut cursor)? != OUTPUT_ORACLE {
+    if read_bytes32(order_bytes, &mut cursor)? != OUTPUT_ORACLE {
         return Err(IntentSolverError::CarrierDataMismatch.into());
     }
-    if read_bytes32(inner_data, &mut cursor)? != OUTPUT_SETTLER {
+    if read_bytes32(order_bytes, &mut cursor)? != OUTPUT_SETTLER {
         return Err(IntentSolverError::CarrierDataMismatch.into());
     }
-    let dest_chain_id = read_u256_be_as_u64(inner_data, &mut cursor)?;
-    let dest_token = read_bytes32(inner_data, &mut cursor)?;
-    let output_amount = read_u256_be_as_u128(inner_data, &mut cursor)?;
-    let recipient = read_bytes32(inner_data, &mut cursor)?;
+    let dest_chain_id = read_u256_be_as_u64(order_bytes, &mut cursor)?;
+    let dest_token = read_bytes32(order_bytes, &mut cursor)?;
+    let output_amount = read_u256_be_as_u128(order_bytes, &mut cursor)?;
+    let recipient = read_bytes32(order_bytes, &mut cursor)?;
 
-    let callback_data = read_len_prefixed(inner_data, &mut cursor)?;
+    let callback_data = read_len_prefixed(order_bytes, &mut cursor)?;
     if !callback_data.is_empty() {
         return Err(IntentSolverError::MalformedCarrierData.into());
     }
     // The exclusive-solver context is the carrier's own scheduling data: empty,
     // or the 37-byte `0xe0 ‖ filler ‖ start` shape. Any other shape is refused.
-    let context = read_len_prefixed(inner_data, &mut cursor)?;
+    let context = read_len_prefixed(order_bytes, &mut cursor)?;
     if !(context.is_empty()
         || (context.len() == EXCLUSIVE_FILLER_CONTEXT_LEN
             && context.first() == Some(&EXCLUSIVE_FILLER_TAG)))
@@ -186,7 +183,7 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
         return Err(IntentSolverError::MalformedCarrierData.into());
     }
 
-    assert_consumed(cursor, inner_data.len())?;
+    assert_consumed(cursor, order_bytes.len())?;
 
     Ok(OpenOrder {
         user,
@@ -199,7 +196,7 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
         dest_token,
         output_amount,
         recipient,
-        order_id: order_id(inner_data)?,
+        order_id: order_id(order_bytes),
     })
 }
 
@@ -215,7 +212,6 @@ pub fn order_context(order_id: &[u8; 32]) -> Result<Address, ProgramError> {
 pub struct LifiIntents;
 
 impl CarrierDecoder for LifiIntents {
-    const PROGRAM_ID: Address = PROGRAM_ID;
     /// A filler decides whether to deliver; the order carries the refund user
     /// and both deadlines.
     const SETTLEMENT: Settlement = Settlement::Filled;
@@ -279,7 +275,6 @@ impl CarrierDecoder for LifiIntents {
                 rent_payer: Some(acc::SPONSOR),
                 custody: acc::CUSTODY,
             },
-            inner_account_count: OPEN_INNER_ACCOUNTS,
             expected_custody,
             refund_recipient: order.user,
             fill_deadline: u64::from(order.fill_deadline),
@@ -428,7 +423,7 @@ mod tests {
     fn order_id_excludes_the_discriminator() {
         let data = fixture_open();
         let expected = solana_keccak_hasher::hashv(&[&data[8..]]).to_bytes();
-        assert_eq!(order_id(&data).unwrap(), expected);
+        assert_eq!(parse_order(&data).unwrap().order_id, expected);
     }
 
     fn fixture_mint() -> Address {
@@ -442,7 +437,7 @@ mod tests {
     /// The eleven `open` accounts as the settler expects them for `data`.
     fn accounts_for(data: &[u8], mint: &Address, token_program: &Address) -> [Address; 11] {
         let user = Address::new_from_array(data[8..40].try_into().unwrap());
-        let order_context = order_context(&order_id(data).unwrap()).unwrap();
+        let order_context = order_context(&order_id(&data[8..])).unwrap();
         let custody = associated_token_address(&order_context, mint, token_program).unwrap();
         [
             filler(0xB0),
@@ -530,7 +525,7 @@ mod tests {
         let other_mint = filler(0x42);
         let mut accounts = accounts_for(FIXTURE_OPEN, &mint, &pinocchio_token::ID);
         accounts[acc::CUSTODY] = filler(0xEE);
-        let order_context = order_context(&order_id(FIXTURE_OPEN).unwrap()).unwrap();
+        let order_context = order_context(&order_id(&FIXTURE_OPEN[8..])).unwrap();
 
         let facts = decode_with(FIXTURE_OPEN, &accounts[..], &mint).unwrap();
         assert_eq!(

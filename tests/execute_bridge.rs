@@ -787,6 +787,37 @@ fn refuses_a_sponsor_that_is_not_the_executor() {
     );
 }
 
+/// `open` takes exactly eleven accounts, and the count is the decoder's to check:
+/// a carrier CPI with one account too few or one too many is refused before
+/// anything is invoked. The carrier block's account count sits right after the
+/// 35-byte prefix.
+#[test]
+fn refuses_a_carrier_cpi_without_exactly_eleven_accounts() {
+    let (mollusk, mut ix, accounts, _, _) = Scenario::new().build();
+    ix.data[35] = 11;
+    ix.accounts.pop();
+    mollusk.process_and_validate_instruction(
+        &ix,
+        &accounts,
+        &[Check::err(ProgramError::Custom(
+            IntentSolverError::CarrierAccountMismatch as u32,
+        ))],
+    );
+
+    let (mollusk, mut ix, mut accounts, _, _) = Scenario::new().build();
+    let extra = Pubkey::new_unique();
+    ix.data[35] = 13;
+    ix.accounts.push(AccountMeta::new_readonly(extra, false));
+    accounts.push((extra, empty_account()));
+    mollusk.process_and_validate_instruction(
+        &ix,
+        &accounts,
+        &[Check::err(ProgramError::Custom(
+            IntentSolverError::CarrierAccountMismatch as u32,
+        ))],
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Custody
 // ---------------------------------------------------------------------------

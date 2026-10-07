@@ -39,11 +39,10 @@ pub struct BindCtx<'a> {
     pub min_out_rate: u128,
 }
 
-/// What `bind` hands back to the instruction: the slot to snapshot, the address
-/// it must hold, the amount the delta must equal, and the terms to commit.
+/// What `bind` hands back to the instruction: the custody slot to snapshot, the
+/// amount the delta must equal, and the terms to commit.
 pub struct Bound {
     pub custody_slot: usize,
-    pub expected_custody: Address,
     pub input_amount: u64,
     pub terms: Terms,
 }
@@ -59,9 +58,6 @@ pub fn bind<A: InnerAccounts + ?Sized>(
     ctx: &BindCtx,
     inner_accounts: &A,
 ) -> Result<Bound, ProgramError> {
-    if inner_accounts.count() != facts.inner_account_count {
-        return Err(IntentSolverError::CarrierAccountMismatch.into());
-    }
     // A destination call is a delivery this intent never authorized. Decoders
     // refuse it at parse time; the policy states the rule so it cannot be lost.
     if facts.destination_call {
@@ -130,7 +126,6 @@ pub fn bind<A: InnerAccounts + ?Sized>(
 
     Ok(Bound {
         custody_slot: facts.slots.custody,
-        expected_custody: facts.expected_custody,
         input_amount: facts.input_amount,
         terms: facts.terms(),
     })
@@ -188,7 +183,6 @@ mod tests {
                 rent_payer: Some(0),
                 custody: 6,
             },
-            inner_account_count: 11,
             expected_custody: addr(CUSTODY),
             refund_recipient: addr(PDA),
             fill_deadline: 200,
@@ -240,22 +234,17 @@ mod tests {
         let fx = Fixture::new();
         let bound = bind(&facts(), &fx.ctx(), &accounts()[..]).unwrap();
         assert_eq!(bound.custody_slot, 6);
-        assert_eq!(bound.expected_custody, addr(CUSTODY));
         assert_eq!(bound.input_amount, 100);
         assert_eq!(bound.terms, facts().terms());
     }
 
+    /// The account count is the decoder's to check. `bind` reads only the slots
+    /// the facts name, and refuses a list too short to hold one of them.
     #[test]
-    fn refuses_a_wrong_inner_account_count() {
+    fn refuses_a_slot_beyond_the_account_list() {
         let fx = Fixture::new();
-        let mut f = facts();
-        f.inner_account_count = 10;
         assert_eq!(
-            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
-            IntentSolverError::CarrierAccountMismatch.into()
-        );
-        assert_eq!(
-            err_of(bind(&facts(), &fx.ctx(), &accounts()[..10])),
+            err_of(bind(&facts(), &fx.ctx(), &accounts()[..5])),
             IntentSolverError::CarrierAccountMismatch.into()
         );
     }

@@ -89,7 +89,7 @@ mod tests {
         let mint = Address::new_from_array(word(112..144));
         let token_program = pinocchio_token::ID;
         let order_context =
-            lifi_intents::order_context(&lifi_intents::order_id(FIXTURE_OPEN).unwrap()).unwrap();
+            lifi_intents::order_context(&lifi_intents::order_id(&FIXTURE_OPEN[8..])).unwrap();
         let custody = associated_token_address(&order_context, &mint, &token_program).unwrap();
         let accounts = [
             filler(0xA0),
@@ -135,7 +135,6 @@ mod tests {
                 custody: 6,
             }
         );
-        assert_eq!(facts.inner_account_count, 11);
         assert_eq!(facts.expected_custody, custody);
         assert_eq!(facts.refund_recipient, user);
         assert_ne!(facts.refund_recipient, Address::new_from_array([0u8; 32]));

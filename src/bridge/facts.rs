@@ -76,7 +76,6 @@ pub struct CarrierFacts {
 
     // Funds-source layer.
     pub slots: Slots,
-    pub inner_account_count: usize,
     /// Re-derived from the bytes and `DecodeCtx`, never read off the accounts.
     pub expected_custody: Address,
 
@@ -143,8 +142,6 @@ impl InnerAccounts for [Address] {
 /// and so its constants are compile-time facts of the decoder rather than values
 /// threaded through call sites.
 pub trait CarrierDecoder {
-    /// The carrier program this decoder understands.
-    const PROGRAM_ID: Address;
     const SETTLEMENT: Settlement;
 
     /// Parses the carrier instruction and checks it against the carrier's own
