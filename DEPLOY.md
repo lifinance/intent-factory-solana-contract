@@ -1,10 +1,78 @@
 # Deploy runbook — intent-factory (recoverable deployment)
 
-> This file covers the **v1 same-chain program**
-> `CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz`. The cross-chain instructions
-> (variants 3 and 4) ship as a **separate program** instead of an upgrade, so this
-> one keeps its audited bytes — see [`DEPLOY-BRIDGE.md`](./DEPLOY-BRIDGE.md). The
-> upgrade path below stays documented for a future v1 change.
+The same source builds two programs, and the cross-chain instructions (variants `3`–`4`) can reach
+mainnet through either. Both options are supported:
+
+| Option | Build | Program | Effect |
+| --- | --- | --- | --- |
+| A | Full: variants `0`–`4` | Upgrade of the audited `CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz` | One program id serves both lanes; the deployed bytes stop matching the audited hash |
+| B | Bridge-only: variants `3`–`4` | A separate program | The audited program keeps its audited bytes; the cross-chain lane has its own program id |
+
+**The choice does not change the audit scope.** Both builds compile the same source for variants
+`3`–`4`: `src/bridge/`, `src/instructions/execute_bridge.rs`, `src/instructions/refund_foreign_bridge.rs`,
+error codes 19–34 and their dispatcher arms, plus their calls into the audited `src/helpers.rs`, which
+is unchanged. That source is the audit scope for this addition. Variants `0`–`2` are covered by the
+Pashov audit, and their source is unchanged.
+
+A v2 deposit address commits to the program id, so a bundle can only be executed or refunded by the
+program it was minted against. The services read a single `SOLANA_PROGRAM_ID`, so under option B an
+environment points it at the bridge program, where same-chain intents are refused; serving both lanes
+in one environment under option B needs a separate cross-chain program id in the services.
+
+The audited program's sections and the upgrade path below are option A;
+[Option B](#option-b-the-bridge-only-program) covers the bridge-only program.
+
+## Production deployments are frozen
+
+Under either option, a production deployment ends with its upgrade authority removed:
+
+```bash
+solana program set-upgrade-authority <program id> --final --upgrade-authority <current authority keypair>
+```
+
+This is part of the program's security model. While an upgrade authority exists, its holder can replace
+the code that signs for every funded intent PDA, so that key is a trust assumption on top of the code.
+Once it is removed, depositors rely only on the deployed bytes, which must be the audited ones. The cost
+is permanent: a fix or a carrier trust-root rotation ships as a new program at a new id, the ProgramData
+rent is forfeited, and documented limitations can no longer be patched in place
+(see [Freeze (planned)](#freeze-planned)).
+
+## Builds
+
+```bash
+# full build: variants 0–4
+cargo build-sbf && shasum -a 256 target/deploy/intent_factory.so
+
+# bridge-only build: variants 3–4
+cargo build-sbf -- --no-default-features
+mkdir -p target/deploy-bridge
+mv target/deploy/intent_factory.so target/deploy-bridge/intent_factory.so
+shasum -a 256 target/deploy-bridge/intent_factory.so
+```
+
+| Build | Bytes | sha256 |
+| --- | --- | --- |
+| Audited v1, at `9c4b661` | 107,408 | `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f` |
+| Full, at `e498849` | 141,960 | `e494a25979aa918886429d452ba174d0fb9dfff947e47bd373e868127c6c88e5` |
+| Bridge-only, at `e498849` | 115,264 | `226225c68fa939eec3e0f78ac390a8c59c4be6d48143ae7e194c6f339a6385a4` |
+
+**Both configurations write the same path**, `target/deploy/intent_factory.so`, so move the
+bridge-only artifact aside as above and check the sha256 before every deploy. The `v1` cargo feature
+only compiles variants `0`–`2` in or out; no source file is edited.
+
+Run the suites against the bridge-only ELF rather than trusting the flag:
+
+```bash
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 40 pass
+SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 29 pass, 1 expected failure
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute                 # must fail
+```
+
+The expected failure is `a_v2_intent_is_not_reachable_by_variant_2`: it asserts `InvalidPda`, and the
+bridge-only ELF answers `InvalidInstructionData` because variant 2 is not compiled in. The test is
+written for the full build, where the whole suite passes (254 tests).
+
+## The audited program, `CfNgJS…`
 
 Exact-fit deployment that retains an upgrade authority, so the rent can be
 reclaimed later via `solana program close`.
@@ -104,16 +172,15 @@ here is the failure mode that makes the rent unrecoverable.
 Remove it with `rm -P /tmp/upgrade-authority.json` when done — `/tmp` is
 world-readable on macOS.
 
-## Upgrade path — read before any upgrade
+## Option A: upgrade path — read before any upgrade
 
 Three facts make an upgrade different from the initial deploy. All three were
 verified 2026-09-21 against `solana-cli 3.1.14` and live mainnet.
 
 ### 1. `extend` is signed and paid by the upgrade authority
 
-An earlier revision of this file called `ExtendProgram` permissionless. It is not,
-in this CLI: `solana program extend` has no `--authority` option, so the `-k`
-signer *is* the authority and also pays. Signing with anything else fails before
+`ExtendProgram` is not permissionless in this CLI: `solana program extend` has no
+`--authority` option, so the `-k` signer *is* the authority and also pays. Signing with anything else fails before
 the network is reached:
 
 ```text
@@ -128,7 +195,7 @@ The loader also refuses any extend smaller than **10,240 bytes** unless it reach
 account size (mainnet, 2026-09-21: "ExtendProgram requires a minimum of 10240 additional bytes").
 `solana program deploy`'s auto-extend on upgrade requests exactly the delta, so it fails the same
 way; extend manually by `max(delta, 10240)` first. The local validator does not enforce the floor,
-so a rehearsal cannot catch it. This deployment's delta (34,136) clears it on its own.
+so a rehearsal cannot catch it. The full build's delta (34,552) clears it on its own.
 
 ### 2. Mainnet rent is 5080 lamports/byte, not the 6960 in force at deploy
 
@@ -140,17 +207,17 @@ Mainnet reads `lamports_per_byte_year = 5080`, `exemption_threshold = 1.0`.
 `solana-test-validator` still genesis-defaults to 6960, so **a local rehearsal
 over-states rent** — trust the sysvar, not the rehearsal.
 
-ProgramData holds 0.74876376 SOL, funded at the old rate, while 141,544 bytes
-need only 0.71992236 SOL at the current one. So the extend needs **no rent
-top-up**, just the fee. The upgrade then normalizes ProgramData to the current
-minimum and spills the excess to the fee payer, ending at 0.71992236 SOL with
-about 0.0288 SOL returned. Re-read the sysvar before running: if the rate moves
-back up, the top-up reaches 0.23758656 SOL and the authority must cover it.
+ProgramData holds 0.74876376 SOL, funded at the old rate, while the full build's
+141,960 bytes need only 0.72203564 SOL at the current one. So the extend needs **no
+rent top-up**, just the fee. The upgrade then normalizes ProgramData to the current
+minimum and spills the excess to the fee payer, ending at 0.72203564 SOL with
+about 0.0267 SOL returned. Re-read the sysvar before running: if the rate moves
+back up, the top-up reaches 0.24048192 SOL and the authority must cover it.
 
 ### 3. The fee payer funds a full-size buffer transiently
 
 `solana program deploy` writes to a buffer that must be rent-exempt at the new
-program size — 0.71988172 SOL at the current rate — refunded to the spill account
+program size — 0.72199500 SOL at the current rate — refunded to the spill account
 when the upgrade lands. The fee payer must hold that much even though the net
 cost is only fees.
 
@@ -171,8 +238,8 @@ Then the deploy below, where `-k` is the fee payer and the authority signs
 separately. `extend` cannot shrink an account, so an oversized extend is
 permanent — it costs rent, not correctness, but the exact-fit property is gone.
 
-**Current build (variants 3-4):** 141,544 bytes, `EXTRA = 34136`, sha256
-`9180ab0d67490e0e21aab07a33f99b18b921228bea3b3b1a180a74a34cf972d7`. Re-measure
+**Full build at `e498849`:** 141,960 bytes, `EXTRA = 34552`, sha256
+`e494a25979aa918886429d452ba174d0fb9dfff947e47bd373e868127c6c88e5`. Re-measure
 rather than reusing those numbers; they move with every build.
 
 ### Rehearsal on a local validator
@@ -186,17 +253,17 @@ U="-u http://127.0.0.1:8899"
 # fresh payer / authority / program keypairs, airdrop both, then:
 solana program deploy <audited 107408-byte artifact> --program-id prog.json \
   --upgrade-authority authority.json -k payer.json $U
-solana program extend <PROG> 34136 -k authority.json $U
+solana program extend <PROG> 34552 -k authority.json $U
 solana program deploy target/deploy/intent_factory.so --program-id <PROG> \
   --upgrade-authority authority.json -k payer.json $U \
   --with-compute-unit-price 50000 --use-rpc --max-sign-attempts 30
 solana program dump <PROG> onchain.so $U && shasum -a 256 onchain.so
 ```
 
-Measured 2026-09-21: extend cost 0.23759156 SOL at the validator's 6960 rate;
-the upgrade cost the payer 0.001682251 SOL, fees only, with the buffer rent
-returned; the dumped bytes were byte-identical to the local artifact; the
-authority survived unchanged.
+At the validator's 6960 rate the extend costs `EXTRA × 6960` lamports plus the
+fee (0.24048192 SOL for the full build); the upgrade costs the payer only fees,
+with the buffer rent returned. Confirm that the dumped bytes equal the local
+artifact and that the authority survived unchanged.
 
 The audited 107,408-byte artifact rebuilds from `9c4b661` and still hashes
 `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f`, verified
@@ -324,3 +391,130 @@ with a hook program set. Rehearse on devnet first.
 * State plainly that the deployed program no longer matches the audited build.
   The additions are audited-file-preserving and test-pinned, but the hash
   equality that the audit record leaned on is gone once variants 3-4 are live.
+
+## Option B: the bridge-only program
+
+### Live deployment
+
+| | |
+|---|---|
+| Program id | `5fXnAjoWPjxoJH7DXvu8ZoBn1tGqrVKqm2CGN6yzLAZh` |
+| ProgramData address | `DDdxaqNsP1HJwa4GxYbi5hCm7BGZzj7J5eAZmEMyXe5w` |
+| Deployed | slot `453842501`, 2026-10-06, signature `uRdNdP7xKLe6GpHu4pG3whP4AVAFansb5CK2mM32dTE8EqLed7VZecVV2PCwzQ9zQBLpwKauYirAL4zSQBAnwBD` |
+| Bytes | the bridge-only build in [Builds](#builds): 115,264 bytes, exact fit, byte-identical on chain |
+| Upgrade authority | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy`, an open decision (see [Bridge program authority](#bridge-program-authority)) |
+| Program keypair | `deploy-keys/intent_factory-bridge-5-keypair.json` (gitignored) |
+| Held in ProgramData | 0.58641996 SOL, recoverable via close |
+
+### Deploy a bridge-only program
+
+```bash
+# a new program keypair; back it up, and its seed phrase, offline before deploying
+solana-keygen new -o deploy-keys/intent_factory-bridge-<n>-keypair.json
+
+# no --final; without --max-len the account is sized exactly to the artifact
+solana program deploy target/deploy-bridge/intent_factory.so \
+  --program-id deploy-keys/intent_factory-bridge-<n>-keypair.json \
+  -u <paid-rpc-url> \
+  --with-compute-unit-price 50000 \
+  --use-rpc \
+  --max-sign-attempts 30
+```
+
+The fee payer funds the ProgramData rent, about 0.59 SOL for this artifact at 5080 lamports per byte,
+and becomes the upgrade authority unless `--upgrade-authority` is passed. Use a paid RPC: the public
+endpoint does not reliably land the buffer writes.
+
+If the deploy stops partway, nothing is deployed and the buffer keeps its writes and its rent. The
+failure output prints a seed phrase for the buffer's keypair; recover it and resume onto the same
+buffer:
+
+```bash
+# the pubkey it reports must be the buffer address from the failure output, not the program id
+solana-keygen recover -o deploy-keys/buffer-<first 6 chars>-keypair.json
+
+solana program deploy target/deploy-bridge/intent_factory.so \
+  --program-id deploy-keys/intent_factory-bridge-<n>-keypair.json \
+  --buffer deploy-keys/buffer-<first 6 chars>-keypair.json \
+  -u <paid-rpc-url> --with-compute-unit-price 50000 --use-rpc --max-sign-attempts 30
+```
+
+To abandon it instead, `solana program close --buffers -u <paid-rpc-url>` returns the buffer rent.
+
+### Upgrade a bridge-only program in place
+
+A later bridge-only build deploys onto the same program id with `--program-id <program id>`. The
+account is exact fit, so a larger build needs `solana program extend <program id> <max(delta, 10240)>`
+first, signed and paid by the authority (see
+[point 1](#1-extend-is-signed-and-paid-by-the-upgrade-authority)), and the payer must fund a full-size
+buffer until the upgrade lands.
+
+### Verify a bridge-only deployment
+
+```bash
+solana program show <program id> -u mainnet-beta
+solana program dump <program id> /tmp/onchain.so -u mainnet-beta
+head -c <artifact bytes> /tmp/onchain.so | shasum -a 256
+```
+
+The hash must equal the artifact's; an exact-fit account dumps the artifact alone, and an extended one
+is zero-padded after it. `Authority` must not read `none`, or the program can never be upgraded or
+closed.
+
+### Close a bridge-only program
+
+Closing returns the ProgramData rent and is permanent: the id can never be redeployed, and any intent
+PDA still holding funds becomes unreachable, because only this program can sign for it. List every
+bundle minted against it first:
+
+```sql
+SELECT b.account_address, f.status, b.perpetual, b.deposit_tx_hash
+FROM bundles b JOIN bundle_fsm f USING (account_address, chain_id)
+WHERE b.validator = '<program id>';
+```
+
+Every returned address must hold zero lamports and no token account; recover anything left through
+`refund_foreign_bridge`. Then:
+
+```bash
+# the CLI refuses without --bypass-warning
+solana program close <program id> \
+  --recipient FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy \
+  --bypass-warning -u <paid-rpc-url>
+```
+
+### Bridge program authority
+
+**Open decision.** The bridge program's upgrade authority is `FWBFaryt…`, the fleet executor, whose
+secret sits in `services/solver/.env`: anyone with that file can upgrade or close it. The audited
+program moved its authority off that key for this reason (see [Authority transfer](#authority-transfer)).
+To do the same here:
+
+```bash
+solana program set-upgrade-authority 5fXnAjoWPjxoJH7DXvu8ZoBn1tGqrVKqm2CGN6yzLAZh \
+  --new-upgrade-authority 6kSVPt33de1WyPWsUvKrQirYVpHdTQDAQYkShuUboijB \
+  -u mainnet-beta
+```
+
+The checked form requires the incoming key to sign, so restore it from 1Password first; it needs no
+SOL of its own, since `FWBFaryt…` pays. Either key is interim: a production bridge program ends frozen
+(see [Production deployments are frozen](#production-deployments-are-frozen)).
+
+## Changing what a v2 address commits to
+
+Under either option, a build that changes a v2 wire layout, or what a committed word means, makes an
+address minted under the previous build underivable or misread. Before deploying such a build, confirm
+that no live v2 deposit exists against the program being changed:
+
+```sql
+SELECT b.account_address, b.perpetual, f.status, f.expires_at, b.deposit_tx_hash
+FROM bundles b JOIN bundle_fsm f USING (account_address, chain_id)
+WHERE b.chain_id = 1151111081099710
+  AND b.execution_mode = 'cross_chain_lifi_v1'
+  AND b.validator = '<program id>'
+  AND (f.status NOT IN ('COMPLETED', 'REFUNDED') OR b.perpetual);
+```
+
+It must return no rows, and any returned address must hold zero lamports and no token account; refund
+a live row through `refund_foreign_bridge` first. Then roll out in this order: DB check, program,
+services. Either order between the last two fails closed at `InvalidPda` before any `invoke_signed`.

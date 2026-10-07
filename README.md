@@ -36,12 +36,21 @@ Audit report: _link to be added_.
 > Other changes to pre-existing files: module declarations and `v1` feature gates in `src/lib.rs` and
 > `src/instructions/mod.rs`, two dispatcher arms in `src/lib.rs`, error codes 19–34 in `src/errors.rs`,
 > and in `Cargo.toml` the `v1` feature (on by default), one dependency and one dev-dependency.
+>
+> The audit scope for this addition is variants `3` and `4`: `src/bridge/`,
+> `src/instructions/execute_bridge.rs`, `src/instructions/refund_foreign_bridge.rs`, error codes 19–34
+> and their dispatcher arms. It is the same whether the full build or the bridge-only build is deployed
+> (see [`DEPLOY.md`](./DEPLOY.md)).
 
 | | |
 |---|---|
 | Program id | `CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz` |
 | Deployed slot | `440095082` |
 | Binary | 107,408 bytes, sha256 `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f` |
+
+**Production deployments end frozen.** Their upgrade authority is removed, so no key can change the code
+that signs for funded intent PDAs; until then, that authority is a trust assumption. See
+[`DEPLOY.md`](./DEPLOY.md#production-deployments-are-frozen).
 
 ### Verify a build against the deployed program
 
@@ -57,7 +66,7 @@ Anchor on the **binary hash**, not commit SHAs: the fix was cherry-picked onto t
 
 This check reproduces the *audited* build: run it at the tip of `feat/add-intent-factory-program`
 (`9c4b661`), which rebuilds the audited bytes. A build of the current tree includes variants 3–4 and
-does not match; their builds and deployment are in [`DEPLOY-BRIDGE.md`](./DEPLOY-BRIDGE.md).
+does not match; the builds and both deployment options are in [`DEPLOY.md`](./DEPLOY.md).
 
 ---
 
@@ -411,7 +420,7 @@ Refused by the decoder:
   order (`CarrierAccountMismatch`).
 
 The carrier's trust roots are pinned as code constants (`CarrierDataMismatch` otherwise). They are not
-part of the commitment, and changing them requires a program upgrade:
+part of the commitment, and changing them requires deploying a new build of the program:
 
 - `input_oracle` = `49zLKETMq34CUC2E2wL1xvv6uN2AUgyhjVX221mjE3Rw` (Polymer oracle state account on Solana)
 - `outputs[0].oracle` = `0x008c3800f3ad9b3b662d002e90cc00000000ee17` (Polymer EVM oracle)
