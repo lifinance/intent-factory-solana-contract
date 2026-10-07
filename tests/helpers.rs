@@ -695,3 +695,129 @@ pub fn build_refund_foreign_bridge_spl_instruction(
     ];
     Instruction::new_with_bytes(program_id, &data, metas)
 }
+
+// ============================================================================
+// Token-2022 accounts with extensions
+// ============================================================================
+
+/// A Token-2022 mint that withholds `bps` of every transfer, capped at `max_fee`.
+pub fn transfer_fee_mint(decimals: u8, supply: u64, bps: u16, max_fee: u64) -> Account {
+    use mollusk_svm_programs_token_2022::{
+        create_account_for_mint_with_extensions, Mint, MintExtension, TransferFeeConfig,
+    };
+    use solana_program_option::COption;
+    use spl_token_2022_interface::extension::transfer_fee::TransferFee;
+
+    let fee = TransferFee {
+        epoch: 0.into(),
+        maximum_fee: max_fee.into(),
+        transfer_fee_basis_points: bps.into(),
+    };
+    let authority = Pubkey::new_unique();
+    create_account_for_mint_with_extensions(
+        Mint {
+            mint_authority: COption::None,
+            supply,
+            decimals,
+            is_initialized: true,
+            freeze_authority: COption::None,
+        },
+        &[MintExtension::TransferFeeConfig(TransferFeeConfig {
+            transfer_fee_config_authority: Some(authority).try_into().unwrap(),
+            withdraw_withheld_authority: Some(authority).try_into().unwrap(),
+            withheld_amount: 0.into(),
+            older_transfer_fee: fee,
+            newer_transfer_fee: fee,
+        })],
+    )
+}
+
+/// A Token-2022 mint whose transfers invoke `hook_program`.
+pub fn transfer_hook_mint(decimals: u8, supply: u64, hook_program: &Pubkey) -> Account {
+    use mollusk_svm_programs_token_2022::{
+        create_account_for_mint_with_extensions, Mint, MintExtension, TransferHook,
+    };
+    use solana_program_option::COption;
+
+    create_account_for_mint_with_extensions(
+        Mint {
+            mint_authority: COption::None,
+            supply,
+            decimals,
+            is_initialized: true,
+            freeze_authority: COption::None,
+        },
+        &[MintExtension::TransferHook(TransferHook {
+            authority: Some(*hook_program).try_into().unwrap(),
+            program_id: Some(*hook_program).try_into().unwrap(),
+        })],
+    )
+}
+
+/// A Token-2022 token account carrying `extensions`.
+pub fn token_2022_account(
+    owner: &Pubkey,
+    mint: &Pubkey,
+    amount: u64,
+    extensions: &[mollusk_svm_programs_token_2022::TokenAccountExtension],
+) -> Account {
+    use mollusk_svm_programs_token_2022::{
+        create_account_for_token_account_with_extensions, AccountState, TokenAccount,
+    };
+    use solana_program_option::COption;
+
+    create_account_for_token_account_with_extensions(
+        TokenAccount {
+            mint: *mint,
+            owner: *owner,
+            amount,
+            delegate: COption::None,
+            state: AccountState::Initialized,
+            is_native: COption::None,
+            delegated_amount: 0,
+            close_authority: COption::None,
+        },
+        extensions,
+    )
+}
+
+/// Token-2022 `HarvestWithheldTokensToMint` (`[26, 4]`): moves the fees withheld on
+/// `sources` into the mint. Permissionless, so any party can compose it ahead of
+/// an instruction that closes one of those accounts.
+pub fn harvest_withheld_ix(mint: &Pubkey, sources: &[Pubkey]) -> Instruction {
+    let mut metas = vec![AccountMeta::new(*mint, false)];
+    metas.extend(
+        sources
+            .iter()
+            .map(|source| AccountMeta::new(*source, false)),
+    );
+    Instruction::new_with_bytes(mollusk_svm_programs_token::token2022::ID, &[26, 4], metas)
+}
+
+/// A Token-2022 token account's `(amount, withheld)`: the balance and the
+/// transfer fees withheld on it (0 without the `TransferFeeAmount` extension).
+pub fn token_2022_amount_and_withheld(data: &[u8]) -> (u64, u64) {
+    use mollusk_svm_programs_token_2022::{
+        BaseStateWithExtensions, StateWithExtensions, TokenAccount, TransferFeeAmount,
+    };
+    let state = StateWithExtensions::<TokenAccount>::unpack(data).unwrap();
+    let withheld = state
+        .get_extension::<TransferFeeAmount>()
+        .map(|extension| u64::from(extension.withheld_amount))
+        .unwrap_or(0);
+    (state.base.amount, withheld)
+}
+
+/// The transfer fees a Token-2022 mint holds after a harvest.
+pub fn token_2022_mint_withheld(data: &[u8]) -> u64 {
+    use mollusk_svm_programs_token_2022::{
+        BaseStateWithExtensions, Mint, StateWithExtensions, TransferFeeConfig,
+    };
+    let state = StateWithExtensions::<Mint>::unpack(data).unwrap();
+    u64::from(
+        state
+            .get_extension::<TransferFeeConfig>()
+            .unwrap()
+            .withheld_amount,
+    )
+}

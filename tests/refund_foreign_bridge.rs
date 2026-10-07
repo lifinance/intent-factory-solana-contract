@@ -13,10 +13,14 @@ mod helpers;
 use helpers::*;
 use intent_factory::bridge::commitment::Terms;
 use intent_factory::errors::IntentSolverError;
+use mollusk_svm::result::types::TransactionProgramResult;
 use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
+use mollusk_svm_programs_token_2022::{
+    MemoTransfer, TokenAccountExtension, TransferFeeAmount, TransferHookAccount,
+};
 use solana_account::Account;
-use solana_instruction::Instruction;
+use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_pubkey::Pubkey;
 
@@ -71,6 +75,12 @@ struct Recovery {
     /// Tokens on the PDA's source ATA.
     recovered_amount: u64,
     data_tail: Vec<u8>,
+    /// Replaces the recovered mint's account, e.g. with a Token-2022 mint carrying extensions.
+    mint_override: Option<Account>,
+    /// Replaces the PDA's source ATA account.
+    vault_override: Option<Account>,
+    /// Replaces the funder's ATA account, e.g. with an existing one carrying extensions.
+    funder_ata_override: Option<Account>,
 }
 
 impl Recovery {
@@ -103,6 +113,17 @@ impl Recovery {
             funder_ata_exists: false,
             recovered_amount: RECOVERED,
             data_tail: Vec::new(),
+            mint_override: None,
+            vault_override: None,
+            funder_ata_override: None,
+        }
+    }
+
+    /// The same recovery from a Token-2022 vault.
+    fn token_2022() -> Self {
+        Self {
+            token_program: mollusk_svm_programs_token::token2022::ID,
+            ..Self::spl()
         }
     }
 
@@ -186,7 +207,14 @@ impl Recovery {
             return (mollusk, ix, accounts, pda, pda);
         }
 
-        mollusk_svm_programs_token::token::add_program(&mut mollusk);
+        // A Token-2022 vault runs against the real Token-2022 program; any other
+        // `token_program` (including the wrong-program refusal) keeps SPL Token loaded.
+        let token_2022 = self.token_program == mollusk_svm_programs_token::token2022::ID;
+        if token_2022 {
+            mollusk_svm_programs_token::token2022::add_program(&mut mollusk);
+        } else {
+            mollusk_svm_programs_token::token::add_program(&mut mollusk);
+        }
         mollusk_svm_programs_token::associated_token::add_program(&mut mollusk);
         add_memo_program(&mut mollusk);
 
@@ -223,27 +251,37 @@ impl Recovery {
                 self.funder,
                 Account::new(10_000_000, 0, &solana_sdk_ids::system_program::ID),
             ),
-            mollusk_svm_programs_token::token::keyed_account(),
+            if token_2022 {
+                mollusk_svm_programs_token::token2022::keyed_account()
+            } else {
+                mollusk_svm_programs_token::token::keyed_account()
+            },
             (
                 pda_ata,
-                token_account(
-                    &pda,
-                    &self.recovered_mint,
-                    self.recovered_amount,
-                    &self.token_program,
-                ),
+                self.vault_override.clone().unwrap_or_else(|| {
+                    token_account(
+                        &pda,
+                        &self.recovered_mint,
+                        self.recovered_amount,
+                        &self.token_program,
+                    )
+                }),
             ),
             (
                 funder_ata,
-                if self.funder_ata_exists {
-                    token_account(&self.funder, &self.recovered_mint, 0, &self.token_program)
-                } else {
-                    Account::default()
-                },
+                self.funder_ata_override.clone().unwrap_or_else(|| {
+                    if self.funder_ata_exists {
+                        token_account(&self.funder, &self.recovered_mint, 0, &self.token_program)
+                    } else {
+                        Account::default()
+                    }
+                }),
             ),
             (
                 self.recovered_mint,
-                mint_account(DECIMALS, &self.token_program),
+                self.mint_override
+                    .clone()
+                    .unwrap_or_else(|| mint_account(DECIMALS, &self.token_program)),
             ),
             (
                 solana_sdk_ids::system_program::ID,
@@ -643,6 +681,27 @@ fn sol_executor_signs_sweeps_to_the_funder() {
     assert!(account_of(&result, &recovery.funder).lamports > funder_before);
 }
 
+/// Lamports on a vault bound to an SPL mint: the only way a v2 vault holds SOL,
+/// since `execute_bridge` is SPL-only. The SOL path sweeps them all the same,
+/// whatever mint the intent is bound to.
+#[test]
+fn recovers_lamports_stranded_on_an_spl_intent() {
+    let recovery = Recovery {
+        bound_mint: Pubkey::new_unique(),
+        ..Recovery::sol()
+    };
+    let (_, _, accounts, pda, _) = recovery.build();
+    let funder_before = accounts
+        .iter()
+        .find(|(k, _)| *k == recovery.funder)
+        .unwrap()
+        .1
+        .lamports;
+    let result = recovery.expect_ok();
+    assert_eq!(account_of(&result, &pda).lamports, 0);
+    assert!(account_of(&result, &recovery.funder).lamports > funder_before);
+}
+
 /// A perpetual v2 intent hashes no nonce, and is refundable just the same.
 #[test]
 fn a_perpetual_intent_is_refundable() {
@@ -828,4 +887,402 @@ fn rejects_a_destination_spoof_by_the_executor() {
             IntentSolverError::InvalidDestinationAta as u32,
         ))],
     );
+}
+
+fn assert_refused(
+    mollusk: &Mollusk,
+    ix: &Instruction,
+    accounts: &[(Pubkey, Account)],
+    error: IntentSolverError,
+) {
+    mollusk.process_and_validate_instruction(
+        ix,
+        accounts,
+        &[Check::err(ProgramError::Custom(error as u32))],
+    );
+}
+
+/// The source ATA sits at the canonical address but belongs to another wallet.
+#[test]
+fn rejects_a_source_ata_owned_by_another_wallet() {
+    let mut recovery = Recovery::spl();
+    recovery.vault_override = Some(token_account(
+        &Pubkey::new_unique(),
+        &recovery.recovered_mint,
+        RECOVERED,
+        &recovery.token_program,
+    ));
+    recovery.expect_err(IntentSolverError::InvalidSourceAta);
+}
+
+/// A token account the PDA owns, presented at an address other than its ATA.
+#[test]
+fn rejects_a_non_canonical_source_ata() {
+    let recovery = Recovery::spl();
+    let pda = recovery.pda();
+    let (mollusk, mut ix, mut accounts, _, _) = recovery.build();
+    let elsewhere = Pubkey::new_unique();
+    ix.accounts[4] = AccountMeta::new(elsewhere, false);
+    accounts.push((
+        elsewhere,
+        token_account(
+            &pda,
+            &recovery.recovered_mint,
+            RECOVERED,
+            &recovery.token_program,
+        ),
+    ));
+    assert_refused(
+        &mollusk,
+        &ix,
+        &accounts,
+        IntentSolverError::InvalidSourceAta,
+    );
+}
+
+/// `from_program` is SPL Token but the source account belongs to Token-2022.
+#[test]
+fn rejects_a_source_ata_under_the_other_token_program() {
+    let mut recovery = Recovery::spl();
+    let pda = recovery.pda();
+    recovery.vault_override = Some(token_account(
+        &pda,
+        &recovery.recovered_mint,
+        RECOVERED,
+        &mollusk_svm_programs_token::token2022::ID,
+    ));
+    recovery.expect_err(IntentSolverError::InvalidSourceAta);
+}
+
+/// The mint account handed in is not the source ATA's mint, so the destination
+/// it would derive is not the funder's ATA for the asset being moved.
+#[test]
+fn rejects_a_mint_other_than_the_source_mint() {
+    let recovery = Recovery::spl();
+    let (mollusk, mut ix, mut accounts, _, _) = recovery.build();
+    let other_mint = Pubkey::new_unique();
+    ix.accounts[6] = AccountMeta::new_readonly(other_mint, false);
+    accounts.push((other_mint, mint_account(DECIMALS, &recovery.token_program)));
+    assert_refused(
+        &mollusk,
+        &ix,
+        &accounts,
+        IntentSolverError::InvalidDestinationAta,
+    );
+}
+
+#[test]
+fn rejects_a_wrong_ata_program() {
+    let recovery = Recovery::spl();
+    let (mollusk, mut ix, mut accounts, _, _) = recovery.build();
+    let impostor = Pubkey::new_unique();
+    ix.accounts[8] = AccountMeta::new_readonly(impostor, false);
+    accounts.push((impostor, empty_account()));
+    mollusk.process_and_validate_instruction(
+        &ix,
+        &accounts,
+        &[Check::err(ProgramError::IncorrectProgramId)],
+    );
+}
+
+#[test]
+fn rejects_a_wrong_memo_program() {
+    let recovery = Recovery::spl();
+    let (mollusk, mut ix, mut accounts, _, _) = recovery.build();
+    let impostor = Pubkey::new_unique();
+    ix.accounts[9] = AccountMeta::new_readonly(impostor, false);
+    accounts.push((impostor, empty_account()));
+    mollusk.process_and_validate_instruction(
+        &ix,
+        &accounts,
+        &[Check::err(ProgramError::IncorrectProgramId)],
+    );
+}
+
+/// Every prefix of the account list is refused with the same error, on both
+/// paths: each account is read before anything is checked against it.
+#[test]
+fn rejects_every_short_account_list() {
+    for recovery in [Recovery::spl(), Recovery::sol()] {
+        let (mollusk, ix, accounts, _, _) = recovery.build();
+        for n in 0..ix.accounts.len() {
+            let mut short = ix.clone();
+            short.accounts.truncate(n);
+            assert_refused(
+                &mollusk,
+                &short,
+                &accounts,
+                IntentSolverError::NotEnoughAccounts,
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Token-2022
+// ---------------------------------------------------------------------------
+
+/// The transfer-fee mint below withholds 1% of every transfer.
+const FEE_BPS: u16 = 100;
+const FEE_CAP: u64 = 1_000_000_000;
+/// What the depositor sent to the vault.
+const FEE_MINT_DEPOSIT: u64 = 1_000_000;
+/// `ceil(1_000_000 · 1%)`: withheld on the vault by the deposit.
+const DEPOSIT_FEE: u64 = 10_000;
+/// The vault's balance once the deposit fee is withheld.
+const FEE_MINT_VAULT: u64 = FEE_MINT_DEPOSIT - DEPOSIT_FEE;
+/// `ceil(990_000 · 1%)`: withheld on the funder's ATA by the refund.
+const REFUND_FEE: u64 = 9_900;
+/// Token-2022 `NoMemo`.
+const TOKEN_2022_NO_MEMO: u32 = 36;
+/// Token-2022 `AccountHasWithheldTransferFees`.
+const TOKEN_2022_ACCOUNT_HAS_WITHHELD_TRANSFER_FEES: u32 = 35;
+
+fn memo_required() -> TokenAccountExtension {
+    TokenAccountExtension::MemoTransfer(MemoTransfer {
+        require_incoming_transfer_memos: true.into(),
+    })
+}
+
+/// A transfer-fee recovery with the vault as a deposit leaves it: the balance net
+/// of `withheld`, and `withheld` held on the vault itself.
+fn fee_mint_recovery(signer: Signer, balance: u64, withheld: u64) -> Recovery {
+    let mut recovery = Recovery {
+        signer,
+        ..Recovery::token_2022()
+    };
+    let pda = recovery.pda();
+    recovery.mint_override = Some(transfer_fee_mint(
+        DECIMALS,
+        FEE_MINT_DEPOSIT,
+        FEE_BPS,
+        FEE_CAP,
+    ));
+    recovery.vault_override = Some(token_2022_account(
+        &pda,
+        &recovery.recovered_mint,
+        balance,
+        &[
+            TokenAccountExtension::TransferFeeAmount(TransferFeeAmount {
+                withheld_amount: withheld.into(),
+            }),
+            TokenAccountExtension::ImmutableOwner,
+        ],
+    ));
+    recovery
+}
+
+/// A plain Token-2022 vault: the same recovery under the other token program.
+#[test]
+fn recovers_a_token_2022_mint() {
+    let recovery = Recovery::token_2022();
+    let (_, _, _, pda_ata, funder_ata) = recovery.build();
+    let result = recovery.expect_ok();
+    assert_eq!(
+        token_amount(&account_of(&result, &funder_ata).data),
+        RECOVERED
+    );
+    let source = account_of(&result, &pda_ata);
+    assert_eq!(source.lamports, 0);
+    assert!(source.data.is_empty());
+}
+
+/// Audit L-02 on the v2 path. A funder ATA that requires incoming memos still
+/// receives the refund, because the program emits its own Memo CPI immediately
+/// before `TransferChecked`. The control shows the flag is live: a plain transfer
+/// into the same account, with no memo ahead of it, is refused.
+#[test]
+fn recovers_into_a_memo_required_funder_ata() {
+    for signer in [Signer::Funder, Signer::Executor] {
+        let mut recovery = Recovery {
+            signer,
+            ..Recovery::token_2022()
+        };
+        recovery.funder_ata_override = Some(token_2022_account(
+            &recovery.funder,
+            &recovery.recovered_mint,
+            0,
+            &[memo_required(), TokenAccountExtension::ImmutableOwner],
+        ));
+        let (mollusk, ix, accounts, pda_ata, funder_ata) = recovery.build();
+
+        let sender = Pubkey::new_unique();
+        let sender_ata = Pubkey::new_unique();
+        let mut data = vec![12u8];
+        data.extend_from_slice(&1u64.to_le_bytes());
+        data.push(DECIMALS);
+        let plain = Instruction::new_with_bytes(
+            recovery.token_program,
+            &data,
+            vec![
+                AccountMeta::new(sender_ata, false),
+                AccountMeta::new_readonly(recovery.recovered_mint, false),
+                AccountMeta::new(funder_ata, false),
+                AccountMeta::new_readonly(sender, true),
+            ],
+        );
+        let mut control = accounts.clone();
+        control.push((
+            sender_ata,
+            token_account(
+                &sender,
+                &recovery.recovered_mint,
+                1,
+                &recovery.token_program,
+            ),
+        ));
+        control.push((sender, empty_account()));
+        mollusk.process_and_validate_instruction(
+            &plain,
+            &control,
+            &[Check::err(ProgramError::Custom(TOKEN_2022_NO_MEMO))],
+        );
+
+        let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+        assert_eq!(
+            token_amount(&account_of(&result, &funder_ata).data),
+            RECOVERED
+        );
+        let source = account_of(&result, &pda_ata);
+        assert_eq!(source.lamports, 0);
+        assert!(source.data.is_empty());
+    }
+}
+
+/// A transfer-fee deposit leaves its fee withheld on the vault, and Token-2022
+/// does not close an account that holds withheld fees: the recovery on its own
+/// fails at the close.
+#[test]
+fn a_fee_mint_vault_does_not_close_without_a_harvest() {
+    let recovery = fee_mint_recovery(Signer::Funder, FEE_MINT_VAULT, DEPOSIT_FEE);
+    let (mollusk, ix, accounts, _, _) = recovery.build();
+    mollusk.process_and_validate_instruction(
+        &ix,
+        &accounts,
+        &[Check::err(ProgramError::Custom(
+            TOKEN_2022_ACCOUNT_HAS_WITHHELD_TRANSFER_FEES,
+        ))],
+    );
+}
+
+/// The same recovery with the permissionless `HarvestWithheldTokensToMint` ahead
+/// of it in one transaction, audit L-01's resolution: the withheld fee moves to
+/// the mint, the vault closes, and the funder receives the balance net of the
+/// refund's own transfer fee. Either eligible signer can compose it.
+#[test]
+fn recovers_a_fee_mint_after_a_harvest_in_the_same_transaction() {
+    for signer in [Signer::Funder, Signer::Executor] {
+        let recovery = fee_mint_recovery(signer, FEE_MINT_VAULT, DEPOSIT_FEE);
+        let (mollusk, ix, accounts, pda_ata, funder_ata) = recovery.build();
+        let result = mollusk.process_transaction_instructions(
+            &[
+                harvest_withheld_ix(&recovery.recovered_mint, &[pda_ata]),
+                ix,
+            ],
+            &accounts,
+        );
+        assert_eq!(
+            result.program_result,
+            TransactionProgramResult::Success,
+            "{:?}",
+            result.program_result
+        );
+        assert_eq!(
+            token_2022_amount_and_withheld(&result.get_account(&funder_ata).unwrap().data),
+            (FEE_MINT_VAULT - REFUND_FEE, REFUND_FEE)
+        );
+        assert_eq!(
+            token_2022_mint_withheld(&result.get_account(&recovery.recovered_mint).unwrap().data),
+            DEPOSIT_FEE
+        );
+        let source = result.get_account(&pda_ata).unwrap();
+        assert_eq!(source.lamports, 0);
+        assert!(source.data.is_empty());
+    }
+}
+
+/// Both extensions at once: a transfer-fee vault, harvested in the same
+/// transaction, refunded into a funder ATA that requires memos.
+#[test]
+fn recovers_a_fee_mint_into_a_memo_required_funder_ata() {
+    let mut recovery = fee_mint_recovery(Signer::Funder, FEE_MINT_VAULT, DEPOSIT_FEE);
+    recovery.funder_ata_override = Some(token_2022_account(
+        &recovery.funder,
+        &recovery.recovered_mint,
+        0,
+        &[
+            TokenAccountExtension::TransferFeeAmount(TransferFeeAmount {
+                withheld_amount: 0.into(),
+            }),
+            memo_required(),
+            TokenAccountExtension::ImmutableOwner,
+        ],
+    ));
+    let (mollusk, ix, accounts, pda_ata, funder_ata) = recovery.build();
+    let result = mollusk.process_transaction_instructions(
+        &[
+            harvest_withheld_ix(&recovery.recovered_mint, &[pda_ata]),
+            ix,
+        ],
+        &accounts,
+    );
+    assert_eq!(
+        result.program_result,
+        TransactionProgramResult::Success,
+        "{:?}",
+        result.program_result
+    );
+    assert_eq!(
+        token_2022_amount_and_withheld(&result.get_account(&funder_ata).unwrap().data),
+        (FEE_MINT_VAULT - REFUND_FEE, REFUND_FEE)
+    );
+    let source = result.get_account(&pda_ata).unwrap();
+    assert_eq!(source.lamports, 0);
+    assert!(source.data.is_empty());
+}
+
+/// A fee-mint vault with nothing withheld, e.g. minted to directly, closes
+/// without a harvest; the refund's own transfer fee is still withheld on the
+/// funder's ATA. The v2 counterpart of v1's
+/// `refund_foreign_token_2022_transfer_fee_succeeds`.
+#[test]
+fn recovers_a_fee_mint_with_nothing_withheld() {
+    /// `ceil(1_000_000 · 1%)`: the refund's fee on the full, unwithheld balance.
+    const FULL_BALANCE_FEE: u64 = 10_000;
+    let recovery = fee_mint_recovery(Signer::Funder, FEE_MINT_DEPOSIT, 0);
+    let (_, _, _, pda_ata, funder_ata) = recovery.build();
+    let result = recovery.expect_ok();
+    assert_eq!(
+        token_2022_amount_and_withheld(&account_of(&result, &funder_ata).data),
+        (FEE_MINT_DEPOSIT - FULL_BALANCE_FEE, FULL_BALANCE_FEE)
+    );
+    let source = account_of(&result, &pda_ata);
+    assert_eq!(source.lamports, 0);
+    assert!(source.data.is_empty());
+}
+
+/// A Token-2022 mint with a transfer hook cannot leave the vault: the program
+/// forwards no extra accounts to `TransferChecked`, so Token-2022 cannot invoke
+/// the hook and refuses the transfer. The README lists this limitation.
+#[test]
+fn a_transfer_hook_mint_cannot_be_recovered() {
+    let mut recovery = Recovery::token_2022();
+    let pda = recovery.pda();
+    recovery.mint_override = Some(transfer_hook_mint(
+        DECIMALS,
+        RECOVERED,
+        &Pubkey::new_unique(),
+    ));
+    recovery.vault_override = Some(token_2022_account(
+        &pda,
+        &recovery.recovered_mint,
+        RECOVERED,
+        &[
+            TokenAccountExtension::TransferHookAccount(TransferHookAccount {
+                transferring: false.into(),
+            }),
+            TokenAccountExtension::ImmutableOwner,
+        ],
+    ));
+    recovery.expect_program_err(ProgramError::NotEnoughAccountKeys);
 }
