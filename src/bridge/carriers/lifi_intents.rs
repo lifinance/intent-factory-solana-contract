@@ -102,7 +102,6 @@ pub struct OpenOrder {
     pub user: Address,
     pub origin_chain_id: u128,
     pub expires: u32,
-    pub fill_deadline: u32,
     pub input_token: Address,
     pub input_amount: u64,
     pub dest_chain_id: u64,
@@ -141,7 +140,8 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
     let _nonce = read_u128_le(order_bytes, &mut cursor)?;
     let origin_chain_id = read_u128_le(order_bytes, &mut cursor)?;
     let expires = read_u32_le(order_bytes, &mut cursor)?;
-    let fill_deadline = read_u32_le(order_bytes, &mut cursor)?;
+    // The settler enforces its own fill window; the policy bounds only `expires`.
+    let _fill_deadline = read_u32_le(order_bytes, &mut cursor)?;
     // The source-side trust root: whose attestations the settler will honour.
     if read_address(order_bytes, &mut cursor)? != INPUT_ORACLE {
         return Err(IntentSolverError::CarrierDataMismatch.into());
@@ -187,7 +187,6 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
         user,
         origin_chain_id,
         expires,
-        fill_deadline,
         input_token,
         input_amount,
         dest_chain_id,
@@ -269,9 +268,11 @@ impl CarrierDecoder for LifiIntents {
                 custody: acc::CUSTODY,
             },
             expected_custody,
-            // The settler refunds an unfilled order to its `user`.
+            // The settler refunds an unfilled order to its `user`. Its
+            // permissionless `refund` succeeds from `expires` on, inclusive;
+            // the earlier `refund_on_non_fill` needs an oracle attestation, so
+            // it is not the worst case.
             refund_recipient: order.user,
-            fill_deadline: u64::from(order.fill_deadline),
             refund_after: u64::from(order.expires),
         })
     }
@@ -313,8 +314,6 @@ mod tests {
         assert_eq!(order.output_amount, 19_932_910);
         assert_eq!(order.dest_chain_id, 8453);
         assert_eq!(order.expires, 1_789_755_579);
-        assert_eq!(order.fill_deadline, 1_789_589_979);
-        assert!(order.fill_deadline <= order.expires);
 
         // Base USDC and the EVM recipient of the captured route.
         assert_eq!(

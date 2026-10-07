@@ -65,10 +65,12 @@ pub struct CarrierFacts {
     pub expected_custody: Address,
 
     // Failure layer. Where a non-fill refunds the input, which the policy binds
-    // to the vault or the funder, and the order's time words, which are not
-    // checked on-chain: the settler enforces its own window.
+    // to the vault or the funder, and when.
     pub refund_recipient: Address,
-    pub fill_deadline: u64,
+    /// The first second at which the carrier's own refund can run with no fill
+    /// proof and no keeper: the longest a non-fill can hold the deposit. The
+    /// policy bounds it by the carrier's registry entry, so a decoder reporting
+    /// an earlier, conditional refund would make that bound meaningless.
     pub refund_after: u64,
 }
 

@@ -505,6 +505,48 @@ pub fn lifi_open_cpi_accounts(
     ]
 }
 
+/// Anchor discriminator for the settler's `refund`.
+pub const REFUND_DISCRIMINATOR: [u8; 8] = [2, 96, 183, 251, 63, 208, 46, 46];
+
+/// The settler's permissionless `refund(order)`, which returns an unfilled
+/// order's input to its `user` once the order expires. Accounts in the order of
+/// the settler IDL lifi-backend ships (`inputsettlerescrow_idl.json`).
+pub fn lifi_refund_ix(
+    signer: &Pubkey,
+    sponsor: &Pubkey,
+    user: &Pubkey,
+    mint: &Pubkey,
+    token_program: &Pubkey,
+    open_data: &[u8],
+) -> Instruction {
+    let order_context = order_context_pda(&lifi_order_id(open_data));
+    let mut data = REFUND_DISCRIMINATOR.to_vec();
+    data.extend_from_slice(&open_data[8..]);
+    Instruction {
+        program_id: LIFI_INTENTS_ID,
+        accounts: vec![
+            AccountMeta::new(*signer, true),
+            AccountMeta::new_readonly(*user, false),
+            AccountMeta::new(*sponsor, false),
+            AccountMeta::new_readonly(settler_escrow_pda(), false),
+            AccountMeta::new(order_context, false),
+            AccountMeta::new(
+                derive_associated_token_address(&order_context, mint, token_program),
+                false,
+            ),
+            AccountMeta::new(
+                derive_associated_token_address(user, mint, token_program),
+                false,
+            ),
+            AccountMeta::new(*mint, false),
+            AccountMeta::new_readonly(*token_program, false),
+            AccountMeta::new_readonly(pinocchio_associated_token_account::ID, false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+        ],
+        data,
+    }
+}
+
 /// Derives the v2 (cross-chain) intent PDA through the program's own commitment
 /// functions, so the harness can never drift from the on-chain encoding.
 #[allow(clippy::too_many_arguments)]

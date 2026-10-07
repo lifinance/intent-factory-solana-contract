@@ -613,7 +613,7 @@ fn refuses_an_output_amount_beyond_u128_on_the_wire() {
 const SETTLER_TIMESTAMP_PASSED: u32 = 6017;
 const SETTLER_FILL_DEADLINE_AFTER_EXPIRY: u32 = 6014;
 
-/// Codes 30 and 31 are reserved: the program reads no deadlines, so neither
+/// Codes 30 and 31 are reserved: the program binds no fill deadline, so neither
 /// may surface.
 fn assert_not_a_reserved_deadline_code(result: &ProgramResult) {
     for reserved in [
@@ -627,10 +627,10 @@ fn assert_not_a_reserved_deadline_code(result: &ProgramResult) {
     }
 }
 
-/// The program reads no clock: an order whose fill window has closed
-/// is forwarded and the settler applies its own window. The pinned outcome is
-/// the settler's `TimestampPassed`, observed against the fixture ELF; the CPI
-/// fails before any value moves.
+/// The program binds the refund horizon, not the fill window: an order whose
+/// fill window has closed is forwarded and the settler applies its own window.
+/// The pinned outcome is the settler's `TimestampPassed`, observed against the
+/// fixture ELF; the CPI fails before any value moves.
 #[test]
 fn forwards_an_order_whose_fill_window_has_closed_to_the_settler() {
     let mut scenario = Scenario::new();
@@ -659,6 +659,99 @@ fn forwards_an_order_whose_deadlines_are_inverted_to_the_settler() {
         result.program_result,
         ProgramResult::Failure(ProgramError::Custom(SETTLER_FILL_DEADLINE_AFTER_EXPIRY))
     );
+}
+
+/// When the captured order's refund opens, as the decoder reports it: `expires`
+/// itself, since the settler's `refund` succeeds from that second on.
+const CAPTURED_REFUND_AFTER: i64 = CAPTURED_EXPIRES as i64;
+
+/// The lifiIntents registry horizon, read from the program so the boundary tests
+/// follow it; `the_lifi_intents_entry_allows_three_days` pins its value.
+fn lifi_refund_horizon() -> i64 {
+    use intent_factory::bridge::{carriers::lifi_intents, registered_carrier};
+    let entry = registered_carrier(&lifi_intents::PROGRAM_ID).expect("lifiIntents is registered");
+    i64::try_from(entry.max_refund_horizon).unwrap()
+}
+
+/// One second past the carrier's horizon is refused before the settler runs.
+#[test]
+fn refuses_an_order_whose_refund_opens_beyond_the_horizon() {
+    let mut scenario = Scenario::new();
+    scenario.clock = CAPTURED_REFUND_AFTER - lifi_refund_horizon() - 1;
+    scenario.expect_err(IntentSolverError::BridgeRefundHorizonTooLong);
+}
+
+/// At exactly the horizon the order opens.
+#[test]
+fn opens_an_order_whose_refund_opens_at_the_horizon() {
+    let mut scenario = Scenario::new();
+    scenario.clock = CAPTURED_REFUND_AFTER - lifi_refund_horizon();
+    let (mollusk, ix, accounts, _, custody) = scenario.build();
+    let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+    assert_eq!(token_amount(&account_in(&result, &custody).data), AMOUNT_IN);
+}
+
+/// An order that would hold the deposit until 2106 is refused, though the
+/// settler would open it.
+#[test]
+fn refuses_an_order_expiring_at_u32_max() {
+    let mut scenario = Scenario::new();
+    scenario.order_tweak = Some(Box::new(|params| {
+        params.expires = u32::MAX;
+    }));
+    scenario.expect_err(IntentSolverError::BridgeRefundHorizonTooLong);
+}
+
+/// The settler's refusal of a `refund` before the order expires, from the
+/// fixture ELF: "Expiry has not passed".
+const SETTLER_EXPIRY_NOT_PASSED: u32 = 6016;
+
+/// `refund_after` is the first second the settler's permissionless `refund`
+/// succeeds, observed against the fixture ELF: a second earlier it refuses, and
+/// at `refund_after` it returns the whole input to the vault, where
+/// `refund_foreign_bridge` recovers it. A keeper signs and first recreates the
+/// vault's ATA, which execution closed, as LiFi's own keeper does.
+#[test]
+fn the_carriers_refund_opens_at_refund_after() {
+    let scenario = Scenario::new();
+    let (mut mollusk, ix, accounts, pda, custody) = scenario.build();
+    let executed = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+
+    let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
+    let keeper = Pubkey::new_unique();
+    let mut state = executed.resulting_accounts.clone();
+    for (key, account) in state.iter_mut() {
+        if *key == pda_ata {
+            *account = token_account(&pda, &scenario.mint, 0, &scenario.token_program);
+        }
+    }
+    state.push((
+        keeper,
+        Account::new(1_000_000_000, 0, &solana_sdk_ids::system_program::ID),
+    ));
+    let refund = lifi_refund_ix(
+        &keeper,
+        &scenario.executor,
+        &pda,
+        &scenario.mint,
+        &scenario.token_program,
+        &scenario.open_data(),
+    );
+
+    mollusk.sysvars.clock.unix_timestamp = CAPTURED_REFUND_AFTER - 1;
+    mollusk.process_and_validate_instruction(
+        &refund,
+        &state,
+        &[Check::err(ProgramError::Custom(SETTLER_EXPIRY_NOT_PASSED))],
+    );
+
+    mollusk.sysvars.clock.unix_timestamp = CAPTURED_REFUND_AFTER;
+    let refunded = mollusk.process_and_validate_instruction(&refund, &state, &[Check::success()]);
+    assert_eq!(
+        token_amount(&account_in(&refunded, &pda_ata).data),
+        AMOUNT_IN
+    );
+    assert_eq!(account_in(&refunded, &custody).lamports, 0);
 }
 
 #[test]

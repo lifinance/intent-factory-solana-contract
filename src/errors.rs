@@ -65,6 +65,9 @@ pub enum IntentSolverError {
     /// The carrier promises less destination output per unit it takes than the
     /// committed rate (`min_out_rate`).
     BridgeOutputBelowMin = 34,
+    /// The carrier's refund opens further after execution than its registry
+    /// entry's `max_refund_horizon` allows.
+    BridgeRefundHorizonTooLong = 35,
 }
 
 impl From<IntentSolverError> for ProgramError {

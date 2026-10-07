@@ -28,16 +28,17 @@
 use pinocchio::{
     cpi::{Seed, Signer},
     error::ProgramError,
+    sysvars::{clock::Clock, Sysvar},
     AccountView, Address, ProgramResult,
 };
 
 use crate::bridge::commitment::commit_v2;
 use crate::bridge::cpi_scan::{bind_accounts, invoke_all, scan_framing};
-use crate::bridge::decode_carrier;
 use crate::bridge::facts::DecodeCtx;
 use crate::bridge::log::log_bytes;
 use crate::bridge::policy::{bind, BindCtx};
 use crate::bridge::prefix::parse_prefix;
+use crate::bridge::{decode_carrier, registered_carrier};
 use crate::errors::IntentSolverError;
 use crate::helpers::{close_pda_ata, read_spl_balance, verify_spl_source_ata};
 use crate::intent_hash::INTENT_PDA_SEED;
@@ -126,6 +127,12 @@ pub fn execute_bridge(
             from_program: from_program.address(),
         },
     )?;
+    // The scan admitted this program as a carrier, so the lookup cannot miss;
+    // it refuses with `decode_carrier`'s own fallback code rather than panicking.
+    let carrier = registered_carrier(carrier_program).ok_or(IntentSolverError::NoCarrierCpi)?;
+    // A live cluster's clock is never before 1970. Read as 0, a negative one
+    // would make the horizon refuse every real order rather than pass one.
+    let now = u64::try_from(Clock::get()?.unix_timestamp).unwrap_or(0);
     let ctx = BindCtx {
         executor: executor.address(),
         pda: pda.address(),
@@ -136,6 +143,8 @@ pub fn execute_bridge(
         deposit,
         min_in_rate: prefix.min_in_rate,
         min_out_rate: prefix.min_out_rate,
+        now,
+        max_refund_horizon: carrier.max_refund_horizon,
     };
     let bound = bind(&facts, &ctx, carrier_accounts)?;
 

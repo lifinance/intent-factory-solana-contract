@@ -34,4 +34,6 @@ pub mod prefix;
 pub mod ratio;
 pub mod reader;
 
-pub use carriers::{decode_carrier, is_registered_carrier, REGISTERED_CARRIERS};
+pub use carriers::{
+    decode_carrier, is_registered_carrier, registered_carrier, CarrierEntry, REGISTERED_CARRIERS,
+};

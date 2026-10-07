@@ -4,10 +4,11 @@
 //! The decoder proved the carrier instruction is well-formed and consistent with
 //! its own account list. This module proves it is *this intent's*: the right
 //! mint and floors, the PDA in the slots the carrier debits, the executor paying
-//! the carrier's rent, and the custody slot holding the account the decoder
-//! derived. The order of the checks is part of the contract — it is what the
-//! tamper suite pins — so a new check goes after the existing ones rather than
-//! ahead of them.
+//! the carrier's rent, the custody slot holding the account the decoder derived,
+//! and a refund that reaches the vault or the funder within the carrier's
+//! registry horizon. The order of the checks is part of the contract — it is
+//! what the tamper suite pins — so a new check goes after the existing ones
+//! rather than ahead of them.
 
 use pinocchio::{error::ProgramError, Address};
 
@@ -40,6 +41,11 @@ pub struct BindCtx<'a> {
     /// Compared against what the carrier promises: the program can observe
     /// nothing on the destination, so the promise is the leg it binds.
     pub min_out_rate: u128,
+    /// `Clock::unix_timestamp` at execution, in seconds.
+    pub now: u64,
+    /// From the carrier's registry entry: the latest, in seconds after `now`,
+    /// its refund may open.
+    pub max_refund_horizon: u64,
 }
 
 /// What `bind` hands back to the instruction: the custody slot to snapshot, the
@@ -51,7 +57,8 @@ pub struct Bound {
 }
 
 /// Binds the decoded facts to this execution and refuses anything the program
-/// will not execute: wrong source, short amounts, misplaced accounts.
+/// will not execute: wrong source, short amounts, misplaced accounts, a refund
+/// that goes elsewhere or opens too late.
 ///
 /// `rent_payer == executor` matters beyond bookkeeping: the carrier refunds its
 /// rent to that account when the order finalises or refunds, so letting it be
@@ -117,16 +124,20 @@ pub fn bind<A: InnerAccounts + ?Sized>(
         return Err(IntentSolverError::CustodyAccountMismatch.into());
     }
 
-    // The time words are reported, not bound: the settler enforces its own
-    // fill window and refund gate, and no two carriers share deadline
-    // semantics, so a generic rule here would be carrier-shaped.
-
     // A non-fill refunds the carrier's input to this recipient. It must be the
     // vault, where the depositor's recovery path reads, or the refund wallet the
     // intent commits to, and never the executor.
     let refund = &facts.refund_recipient;
     if (refund != ctx.pda && refund != ctx.funder) || refund == ctx.executor {
         return Err(IntentSolverError::CarrierDataMismatch.into());
+    }
+
+    // ...and the carrier may hold the input no longer than its registry entry
+    // allows before that refund opens. A refund that is already open passes.
+    // The carrier's fill window is its own: the horizon caps what a non-fill
+    // costs, whatever the window.
+    if facts.refund_after.saturating_sub(ctx.now) > ctx.max_refund_horizon {
+        return Err(IntentSolverError::BridgeRefundHorizonTooLong.into());
     }
 
     Ok(Bound {
@@ -190,7 +201,6 @@ mod tests {
             },
             expected_custody: addr(CUSTODY),
             refund_recipient: addr(PDA),
-            fill_deadline: 200,
             refund_after: 300,
         }
     }
@@ -229,6 +239,10 @@ mod tests {
                 deposit: 100,
                 min_in_rate: RATE_SCALE,
                 min_out_rate: 10 * u128::from(RATE_SCALE),
+                // A refund at 300 opens exactly the horizon after 100, so the
+                // fixture sits on the time bound too.
+                now: 100,
+                max_refund_horizon: 200,
             }
         }
     }
@@ -353,20 +367,6 @@ mod tests {
         );
     }
 
-    /// The time words are facts the decoder reports, not rules the policy
-    /// applies: the settler enforces its own window.
-    #[test]
-    fn time_words_are_reported_not_bound() {
-        let fx = Fixture::new();
-        let mut f = facts();
-        f.fill_deadline = 0;
-        f.refund_after = 0;
-        assert!(bind(&f, &fx.ctx(), &accounts()[..]).is_ok());
-        f.fill_deadline = 300;
-        f.refund_after = 200;
-        assert!(bind(&f, &fx.ctx(), &accounts()[..]).is_ok());
-    }
-
     #[test]
     fn refuses_each_misbound_slot() {
         let fx = Fixture::new();
@@ -447,6 +447,44 @@ mod tests {
         );
     }
 
+    /// One second past the carrier's horizon is refused.
+    #[test]
+    fn refuses_a_refund_that_opens_beyond_the_horizon() {
+        let fx = Fixture::new();
+        let mut f = facts();
+        f.refund_after = 301;
+        assert_eq!(
+            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
+            IntentSolverError::BridgeRefundHorizonTooLong.into()
+        );
+    }
+
+    /// A refund that is already open holds nothing back.
+    #[test]
+    fn a_refund_already_open_is_within_the_horizon() {
+        let fx = Fixture::new();
+        let mut f = facts();
+        for refund_after in [100, 99] {
+            f.refund_after = refund_after;
+            assert!(
+                bind(&f, &fx.ctx(), &accounts()[..]).is_ok(),
+                "refund_after {refund_after}"
+            );
+        }
+    }
+
+    /// The far end of the range is refused, not overflowed.
+    #[test]
+    fn refuses_a_refund_after_at_u64_max() {
+        let fx = Fixture::new();
+        let mut f = facts();
+        f.refund_after = u64::MAX;
+        assert_eq!(
+            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
+            IntentSolverError::BridgeRefundHorizonTooLong.into()
+        );
+    }
+
     /// Two faults at once resolve to the earlier check's code: the tamper suite
     /// pins this order, so a reordering would show up here before it did there.
     #[test]
@@ -460,13 +498,24 @@ mod tests {
             IntentSolverError::CarrierDataMismatch.into()
         );
 
-        // The refund rule runs last: a substituted custody slot is reported first.
+        // The refund recipient follows custody: a substituted custody slot is
+        // reported first.
         let mut f = facts();
         f.expected_custody = addr(0x55);
         f.refund_recipient = addr(0x77);
         assert_eq!(
             err_of(bind(&f, &fx.ctx(), &accounts()[..])),
             IntentSolverError::CustodyAccountMismatch.into()
+        );
+
+        // The horizon runs last: a refund to the wrong recipient is reported
+        // first.
+        let mut f = facts();
+        f.refund_recipient = addr(0x77);
+        f.refund_after = 301;
+        assert_eq!(
+            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
+            IntentSolverError::CarrierDataMismatch.into()
         );
     }
 }
