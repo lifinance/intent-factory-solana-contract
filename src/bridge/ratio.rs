@@ -188,3 +188,41 @@ mod tests {
         assert!(!output_meets_rate(1, u64::MAX, u128::MAX));
     }
 }
+
+/// Formal-verification harnesses — run with `cargo kani`.
+///
+/// `ge_u192` and the input rule are proved for every input. The 192-bit product
+/// itself is not: a bit-level proof that `mul_u128_u64` is exact does not close
+/// within the solver's budget, so it rests on `known_answer_192_bit_products`,
+/// `output_compare_is_exact_beyond_u128` and the
+/// `output_rate_compare_matches_u128_arithmetic` proptest.
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// `lhs ≥ rhs` over three 64-bit limbs, most significant first.
+    fn limbs_ge(lhs: [u64; 3], rhs: [u64; 3]) -> bool {
+        if lhs[2] != rhs[2] {
+            return lhs[2] > rhs[2];
+        }
+        if lhs[1] != rhs[1] {
+            return lhs[1] > rhs[1];
+        }
+        lhs[0] >= rhs[0]
+    }
+
+    /// `ge_u192` orders two 192-bit values as numbers.
+    #[kani::proof]
+    fn ge_u192_orders_192_bit_values() {
+        let lhs: (u64, u128) = (kani::any(), kani::any());
+        let rhs: (u64, u128) = (kani::any(), kani::any());
+        let as_limbs = |v: (u64, u128)| [v.1 as u64, (v.1 >> 64) as u64, v.0];
+        assert_eq!(ge_u192(lhs, rhs), limbs_ge(as_limbs(lhs), as_limbs(rhs)));
+    }
+
+    /// The input rule's two `u64 × u64` products never overflow `u128`.
+    #[kani::proof]
+    fn input_meets_rate_never_overflows() {
+        let _ = input_meets_rate(kani::any(), kani::any(), kani::any());
+    }
+}

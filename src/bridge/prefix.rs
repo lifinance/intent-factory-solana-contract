@@ -378,3 +378,36 @@ mod tests {
         assert!(parse_prefix(&full).is_ok());
     }
 }
+
+/// Formal-verification harnesses — run with `cargo kani`.
+///
+/// Both v2 parsers return an error rather than panic for every input up to one
+/// byte past their fixed layouts, every truncation included, and accept only the
+/// exact layout.
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Also proves the `cpi_count` range `scan_framing` relies on.
+    #[kani::proof]
+    fn parse_prefix_never_panics() {
+        let bytes: [u8; 35] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        if let Ok((prefix, cursor)) = parse_prefix(&bytes[..len]) {
+            assert_eq!(cursor, 34);
+            assert!(prefix.cpi_count >= 1 && prefix.cpi_count <= MAX_CPI_NB);
+        }
+    }
+
+    /// Also discharges the parser's `debug_assert` on the consumed length.
+    #[kani::proof]
+    fn parse_refund_prefix_never_panics() {
+        let bytes: [u8; RefundBridgePrefix::LEN + 1] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        if parse_refund_prefix(&bytes[..len]).is_ok() {
+            assert_eq!(len, RefundBridgePrefix::LEN);
+        }
+    }
+}

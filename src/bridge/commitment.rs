@@ -596,3 +596,131 @@ mod tests {
         );
     }
 }
+
+/// Formal-verification harnesses — run with `cargo kani`.
+///
+/// The encoding half of the v2 address binding, as `intent_hash` states for v1:
+/// both preimages have fixed lengths per shape, so no two shapes collide, and each
+/// decodes back to every field, so the encoding is injective. Both hashes are
+/// panic-free. SHA-256 collision resistance and the PDA syscall remain
+/// assumptions, as for v1.
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn any_address() -> Address {
+        Address::new_from_array(kani::any())
+    }
+
+    fn any_terms() -> Terms {
+        Terms {
+            dest_chain_id: kani::any(),
+            recipient: kani::any(),
+            dest_token: kani::any(),
+        }
+    }
+
+    fn word(bytes: &[u8], at: usize) -> u64 {
+        u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+    }
+
+    /// `field` sits at `at`, compared in 8-byte words rather than with `==` on the
+    /// arrays, which CBMC would unroll byte by byte.
+    fn holds(bytes: &[u8], at: usize, field: &[u8]) -> bool {
+        word(bytes, at) == word(field, 0)
+            && word(bytes, at + 8) == word(field, 8)
+            && word(bytes, at + 16) == word(field, 16)
+            && word(bytes, at + 24) == word(field, 24)
+    }
+
+    #[kani::proof]
+    fn intent_preimage_v2_length_is_exact() {
+        let salt: [u8; 32] = kani::any();
+        let preimage = intent_preimage_v2(
+            &any_address(),
+            &any_address(),
+            &salt,
+            &any_address(),
+            &any_address(),
+            kani::any(),
+            kani::any(),
+        );
+        assert_eq!(preimage.len(), 189);
+    }
+
+    /// Nonced and perpetual salts have different lengths, so one can never
+    /// produce the other's preimage.
+    #[kani::proof]
+    fn salt_preimage_v2_length_separates_the_shapes() {
+        let nonce: Option<u64> = if kani::any() { Some(kani::any()) } else { None };
+        let preimage = salt_preimage_v2(&any_address(), &any_terms(), nonce);
+        assert_eq!(preimage.len(), if nonce.is_some() { 121 } else { 113 });
+    }
+
+    #[kani::proof]
+    fn intent_preimage_v2_is_injective() {
+        let (funder, mint, executor, custody) =
+            (any_address(), any_address(), any_address(), any_address());
+        let salt: [u8; 32] = kani::any();
+        let min_in_rate: u64 = kani::any();
+        let min_out_rate: u128 = kani::any();
+        let p = intent_preimage_v2(
+            &funder,
+            &mint,
+            &salt,
+            &executor,
+            &custody,
+            min_in_rate,
+            min_out_rate,
+        );
+        assert!(holds(&p, 4, funder.as_ref()));
+        assert!(holds(&p, 36, mint.as_ref()));
+        assert!(holds(&p, 68, &salt));
+        assert!(holds(&p, 100, executor.as_ref()));
+        assert!(holds(&p, 133, custody.as_ref()));
+        assert_eq!(word(&p, 165), min_in_rate);
+        assert_eq!(
+            u128::from_le_bytes(p[173..189].try_into().unwrap()),
+            min_out_rate
+        );
+    }
+
+    /// Within a shape (the length tells them apart) the salt preimage decodes back
+    /// to every field.
+    #[kani::proof]
+    fn salt_preimage_v2_is_injective() {
+        let funder = any_address();
+        let terms = any_terms();
+        let nonce: Option<u64> = if kani::any() { Some(kani::any()) } else { None };
+        let p = salt_preimage_v2(&funder, &terms, nonce);
+        assert!(holds(&p, 9, funder.as_ref()));
+        assert_eq!(word(&p, 41), terms.dest_chain_id);
+        assert!(holds(&p, 49, &terms.recipient));
+        assert!(holds(&p, 81, &terms.dest_token));
+        if let Some(nonce) = nonce {
+            assert_eq!(word(&p, 113), nonce);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn hash_intent_v2_never_panics() {
+        let salt: [u8; 32] = kani::any();
+        let _ = hash_intent_v2(
+            &any_address(),
+            &any_address(),
+            &salt,
+            &any_address(),
+            &any_address(),
+            kani::any(),
+            kani::any(),
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn salt_v2_never_panics() {
+        let nonce: Option<u64> = if kani::any() { Some(kani::any()) } else { None };
+        let _ = salt_v2(&any_address(), &any_terms(), nonce);
+    }
+}

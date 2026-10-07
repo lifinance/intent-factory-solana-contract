@@ -426,3 +426,42 @@ mod tests {
         assert!(scan_framing(&rest, 0, 1).is_ok());
     }
 }
+
+/// Formal-verification harnesses — run with `cargo kani`.
+///
+/// Bounded like `parser_mirror`'s own proof. `cpi_count` is assumed in
+/// `1..=MAX_CPI_NB`: `framing.blocks[i]` has no guard of its own, and the range is
+/// what `parse_prefix` enforces (`prefix::verification::parse_prefix_never_panics`)
+/// before every call.
+#[cfg(kani)]
+mod verification {
+    use super::*;
+    use crate::parser_mirror::validate_cpi_section;
+
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn scan_framing_never_panics_bounded() {
+        let bytes: [u8; 8] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let cpi_count: u8 = kani::any();
+        kani::assume(cpi_count >= 1 && cpi_count <= MAX_CPI_NB);
+        let _ = scan_framing(&bytes[..len], 0, cpi_count);
+    }
+
+    /// Accepts exactly what `execute`'s parser accepts, as
+    /// `bridge_scan_matches_the_execute_parser_mirror` samples.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn scan_framing_accepts_what_execute_accepts() {
+        let bytes: [u8; 8] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len >= 1 && len <= bytes.len());
+        let rest = &bytes[..len];
+        kani::assume(rest[0] >= 1 && rest[0] <= MAX_CPI_NB);
+        assert_eq!(
+            scan_framing(rest, 1, rest[0]).is_ok(),
+            validate_cpi_section(rest).is_ok()
+        );
+    }
+}
