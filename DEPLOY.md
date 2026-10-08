@@ -10,7 +10,7 @@ mainnet through either. Both options are supported:
 
 **The choice does not change the audit scope.** Both builds compile the same source for variants
 `3`–`4`: `src/bridge/`, `src/instructions/execute_bridge.rs`, `src/instructions/refund_foreign_bridge.rs`,
-error codes 19–34 and their dispatcher arms, plus their calls into the audited `src/helpers.rs`, which
+error codes 19–35 and their dispatcher arms, plus their calls into the audited `src/helpers.rs`, which
 is unchanged. That source is the audit scope for this addition. Variants `0`–`2` are covered by the
 Pashov audit, and their source is unchanged.
 

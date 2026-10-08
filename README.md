@@ -22,13 +22,13 @@ For transaction-byte sizing of the instructions, see [`SIZE.md`](./SIZE.md).
 Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentFactory_July26_MERGED/issues) — two Low-severity findings:
 
 - **L-01**: withheld transfer fees on a Token-2022 vault block its close. Resolved without a program change:
-  the refund transaction runs the permissionless `HarvestWithheldTokensToMint` first.
+  any transaction that closes such a vault must first run the permissionless `HarvestWithheldTokensToMint`.
 - **L-02**: refunds to memo-required Token-2022 accounts failed. Fixed in #2: the program sends a memo right
   before the transfer. Re-audited as closed.
 
 Audit report: [`audits/Li-Fi-security-review_2026-07-27.pdf`](./audits/Li-Fi-security-review_2026-07-27.pdf).
 
-**The audited bytes are reproduced by `main` at `9c4b661`.** The L-02 fix landed in #2, so that commit compiles to the same bytes that were audited and deployed.
+**The audited bytes are reproduced by `main` at `9c4b661` (tag `v1.0.0-audited`).** The L-02 fix landed in #2, so that commit compiles to the same bytes that were audited and deployed.
 
 > **Post-audit addition: `execute_bridge` (variant 3) and `refund_foreign_bridge` (variant 4).** The
 > audit does not cover them, and a build that contains them does not match the hash below. The addition
@@ -60,6 +60,7 @@ that signs for funded intent PDAs; until then, that authority is a trust assumpt
 ### Verify a build against the deployed program
 
 ```bash
+git checkout v1.0.0-audited   # main at 9c4b661
 cargo clean && cargo build-sbf
 solana program dump CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz /tmp/onchain.so -u mainnet-beta
 cmp target/deploy/intent_factory.so /tmp/onchain.so && echo "byte-for-byte identical"
@@ -67,11 +68,12 @@ cmp target/deploy/intent_factory.so /tmp/onchain.so && echo "byte-for-byte ident
 
 Both files must be 107,408 bytes and hash to `62fc710f…1320f`.
 
-Anchor on the **binary hash**, not commit SHAs: the fix was cherry-picked onto this branch, so commit ids differ from the branch it was audited on while the compiled bytes do not.
+Anchor on the **binary hash**, not commit SHAs. The audit report's scope is `c6a9cea`, and the deployed
+binary was built from `39e0536`, the L-02 fix on `fix/L02-memo-token-refunds`. #1 and #2 squash-merged
+those branches into `main`, so its commit ids differ while its build matches the deployed bytes.
 
-This check reproduces the *audited* build: run it at `9c4b661` on `main`, which rebuilds the audited
-bytes. A build of the current tree includes variants 3–4 and
-does not match; the builds and both deployment options are in [`DEPLOY.md`](./DEPLOY.md).
+A build of the current tree includes variants 3–4 and does not match, hence the checkout; the builds
+and both deployment options are in [`DEPLOY.md`](./DEPLOY.md).
 
 ---
 
@@ -123,11 +125,12 @@ Two properties of the model worth calling out explicitly:
   as the min-delta checks are met. Funding correctness is the caller's
   responsibility.
 - **Replay protection is economic, not stateful.** There is no "consumed"
-  marker on the PDA. Re-running `execute` on an already-drained intent, or
-  `refund` on an already-reaped PDA, succeeds as a no-op (source is already
-  `0`). Because a meaningful intent sets nonzero mins, a second `execute`
-  cannot deliver anything. Do **not** create zero-min intents: they guarantee
-  nothing and a zero-min `execute` is a trivially satisfiable no-op.
+  marker on the PDA. On a drained intent, `execute` fails: an SPL intent's
+  source ATA is closed (`InvalidSourceAta`), and a SOL intent's empty vault
+  cannot fund nonzero mins. `refund` fails the same way on SPL and is a no-op
+  on SOL. Either way, a replay cannot deliver anything. Do **not** create
+  zero-min intents: they guarantee nothing and a zero-min `execute` is a
+  trivially satisfiable no-op.
 
 ---
 
@@ -141,11 +144,11 @@ Two properties of the model worth calling out explicitly:
 4. Snapshot transfer-check destination balances.
 5. Execute `cpi_count` CPIs via `invoke_signed`.
 6. Enforce postconditions:
-   - source drained (`SOL`: PDA lamports `0`, `SPL`: source ATA amount `0`)
+   - source drained (`SOL`: PDA lamports `0`, `SPL`: source ATA amount `0` and PDA lamports `0`)
    - each destination delta `>= min[i]`
 7. Cleanup:
    - `SPL`: close source ATA to executor
-   - `SOL`: any PDA residual lamports are swept (in step 6b, before the drain
+   - Both: any PDA residual lamports are swept (in step 6b, before the drain
      check) to the System-owned destination with the largest inflow during the
      route; the PDA must then hold exactly `0`
 
@@ -247,7 +250,7 @@ Exact-length parsing: trailing bytes are rejected (`InvalidInstructionData`).
 
 Header:
 
-1. `executor` (signer)
+1. `executor` (signer; SPL path writable: it funds `refund_ata` if missing and receives the `pda_ata` rent)
 2. `pda` (writable)
 3. `refund` (SOL path writable; SPL path readonly owner of destination ATA)
 4. `from_program` (`SystemProgram` or `spl_token` / `spl_token_2022`)
@@ -298,9 +301,10 @@ executor trust-model limitations below.
      balance, then close the source ATA (rent recipient = whichever eligible
      account signed, preferring `refund`).
 
-The SOL sweep and SPL transfer/close reuse the same helpers as `refund`, so
-rent handling is identical; the only differences are the data-supplied bound
-mint and the `refund`-or-`executor` signer.
+The SOL sweep and SPL transfer/close reuse the same helpers as `refund`. The
+only differences are the data-supplied bound mint, the `refund`-or-`executor`
+signer, and the SPL rent payer and recipient: that signer, not always the
+`executor`.
 
 ### `refund_foreign` instruction data layout (`rest` after variant byte)
 
@@ -321,7 +325,7 @@ Header (both paths):
 
 1. `executor` (address bound into the hash; signer if it is the trigger)
 2. `pda` (writable)
-3. `refund` (recovery destination; signer if it is the trigger)
+3. `refund` (recovery destination; signer if it is the trigger; writable on the SOL path)
 4. `from_program` (`SystemProgram`, or `spl_token` / `spl_token_2022`)
 
 SPL-only tail (same order as `refund`):
@@ -386,7 +390,7 @@ the destination chain, so it binds the carrier instruction it is about to run. I
 | Output floor: the carrier promises at least `min_out_rate` per unit taken | `BridgeOutputBelowMin` |
 | Carrier accounts: the carrier debits the PDA and `pda_ata`, names the intent's mint and token program, and has the executor as rent payer | `CarrierAccountMismatch` |
 | No destination call | `MalformedCarrierData` |
-| Refund recipient: a carrier refunds an unfilled order to the PDA or `funder`, never the executor (lifiIntents refunds its `user`, which must be the PDA) | `CarrierDataMismatch` |
+| Refund recipient: a carrier refunds an unfilled order to the PDA or `funder`, never the executor (lifiIntents refunds its `user`, which the decoder and the carrier-accounts row already bind to the PDA) | `CarrierDataMismatch` |
 | Refund horizon: the carrier's refund opens at most its registry entry's `max_refund_horizon` after execution (lifiIntents: 3 days) | `BridgeRefundHorizonTooLong` |
 | Custody account: the carrier credits the escrow account derived from its own bytes | `CustodyAccountMismatch` |
 | Custody amount: the escrow receives exactly the amount the carrier declared | `CustodyDeltaMismatch` |
@@ -508,7 +512,7 @@ The custody account is an inner account of the carrier CPI (lifiIntents inner ac
 6. Rebuild the salt, hash and PDA from the decoded terms, and require the result to equal `pda`. On a
    mismatch, the recomputed salt and hash are logged with `sol_log_data` and the instruction fails with
    `InvalidPda`.
-7. Re-check the custody account in the carrier CPI and snapshot its token balance.
+7. Take the custody account from the carrier slot `bind` checked, and snapshot its token balance.
 8. Invoke every CPI in order, signed by the PDA.
 9. Require a `pda_ata` balance of `0`, PDA lamports of `0`, and a custody delta equal to the declared
    input amount.
@@ -667,7 +671,7 @@ Non-custom Solana errors used:
 
 - `ProgramError::MissingRequiredSignature` (`execute` / `refund`: executor must sign; `refund_foreign`: the `refund` account or the `executor` must sign; `execute_bridge`: executor must sign; `refund_foreign_bridge`: the `funder` or the `executor` must sign)
 - `ProgramError::InvalidInstructionData` (invalid variant, trailing bytes, malformed fixed layout)
-- `ProgramError::IncorrectProgramId` (`refund` / `refund_foreign` / `refund_foreign_bridge`: supplied associated-token-program account is not the ATA program)
+- `ProgramError::IncorrectProgramId` (`refund` / `refund_foreign` / `refund_foreign_bridge`: supplied associated-token-program account is not the ATA program, or memo-program account is not SPL Memo v2)
 
 ---
 
@@ -709,12 +713,11 @@ determined by the executor:
   exist yet at execution time, the route determines which of the two the
   account becomes. To pin the output asset on-chain, pre-create the
   destination token account.
-- **Vault rent goes to the executor.** When the incoming asset is an SPL
+- **SPL vault rent goes to the executor.** When the incoming asset is an SPL
   token, the source ATA is closed at the end of `execute` (and of `refund`)
   and its rent lamports are sent to the executor. When the incoming asset is
   SOL, the lamports that kept the intent PDA rent-exempt are part of the vault
-  balance, so on `execute` they follow the surplus rules above and accrue to
-  the executor.
+  balance, so on `execute` they follow the surplus rules above.
 
 Guidance for intent creators: fund the vault with exactly `amount_in`, set
 mins that reflect the full expected output, and pre-create destination token
@@ -749,8 +752,7 @@ Two consequences, by design:
   a liveness race, not a fund-loss vector (the destination is hash-bound).
 - If the `refund` account itself cannot produce a signature (e.g. it is a
   program/PDA with no signing path) **and** the executor is also unavailable,
-  funds remain unrecoverable. Both eligible signers being unavailable is the only
-  remaining stuck case.
+  funds remain unrecoverable.
 
 The executor remains a trusted liveness party for `execute`. Intent creators
 should fund intents whose executor they trust, and prefer a `refund` account
@@ -778,9 +780,11 @@ Token-2022 extensions only:
   `TransferChecked` (the extension only accepts a memo that is the transfer's
   immediately preceding sibling CPI, so a transaction-level memo can never
   satisfy it).
-- **`TransferFeeConfig`** — fee mints are supported, but integrators must
-  account for the fee when setting mins and when reconciling refunded
-  balances.
+- **`TransferFeeConfig`** — fees withheld on the vault ATA block its close, so
+  `execute`, `refund` and `refund_foreign` revert unless the transaction first
+  runs the permissionless `HarvestWithheldTokensToMint` (L-01). Integrators
+  must also account for the fee when setting mins and when reconciling
+  refunded balances.
 - **`TransferHook`** — transfer-hook mints require extra accounts that neither
   `refund`, `refund_foreign`, nor the token-move helper forwards, so the
   `TransferChecked` CPI reverts. For such mints both `refund` and `refund_foreign`
@@ -792,8 +796,8 @@ Token-2022 extensions only:
 Recommendation for integrators: before funding an SPL intent, inspect the mint
 and reject (or explicitly accept the risk of) mints carrying an uncontrolled
 freeze authority (either token standard), or the Token-2022 extensions
-`PermanentDelegate` or `TransferHook`. `TransferFeeConfig` mints are usable but
-deliver net-of-fee amounts.
+`PermanentDelegate` or `TransferHook`. `TransferFeeConfig` mints are usable with
+the harvest above, but deliver net-of-fee amounts.
 
 ---
 
@@ -810,10 +814,10 @@ This crate targets `pinocchio 0.11`, which has an MSRV of **Rust 1.89**, so both
 
 Key crates (fetched automatically by Cargo):
 
-| Crate         | Version                               |
-| ------------- | ------------------------------------- |
-| `pinocchio`   | `0.11.1` (`default-features = false`) |
-| `mollusk-svm` | `0.13.1` (dev-dependency)             |
+| Crate         | Version                                |
+| ------------- | -------------------------------------- |
+| `pinocchio`   | `0.11.1` (default features plus `cpi`) |
+| `mollusk-svm` | `0.13.4` (dev-dependency)              |
 
 Key points:
 
@@ -868,14 +872,15 @@ cargo build-sbf --version          # expect solana-cargo-build-sbf 3.1.14 / plat
 # Compile the on-chain program (produces target/deploy/intent_factory.so)
 cargo build-sbf
 
-# Bridge-only program: variants 3–4 only; variants 0–2 are refused as unknown
-cargo build-sbf -- --no-default-features
-
 # Run host-side tests (mollusk-svm) against the compiled .so
 SBF_OUT_DIR=target/deploy cargo test
 
 # Formal-verification harnesses for the v2 modules (Kani, about 25 minutes)
 cargo kani --harness bridge::
+
+# Bridge-only program: variants 3–4 only; variants 0–2 are refused as unknown.
+# It overwrites target/deploy/intent_factory.so, so build it last (DEPLOY.md moves it aside).
+cargo build-sbf -- --no-default-features
 ```
 
 The host Rust pin here (`rust-toolchain.toml`, 1.89.0) is folder-local and does
