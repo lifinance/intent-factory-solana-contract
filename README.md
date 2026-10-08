@@ -26,7 +26,7 @@ Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentF
 - **L-02**: refunds to memo-required Token-2022 accounts failed. Fixed in #2: the program sends a memo right
   before the transfer. Re-audited as closed.
 
-Audit report: _link to be added_.
+Audit report: [`audits/Li-Fi-security-review_2026-07-27.pdf`](./audits/Li-Fi-security-review_2026-07-27.pdf).
 
 **The audited bytes are reproduced by `feat/add-intent-factory-program` at `9c4b661`.** The L-02 fix landed in #2, so that commit compiles to the same bytes that were audited and deployed.
 
