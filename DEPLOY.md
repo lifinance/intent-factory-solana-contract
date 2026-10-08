@@ -107,7 +107,7 @@ Deployed to mainnet in slot `440095082`, verified 2026-08-18.
 | On-chain sha256 | `62fc710f…1320f`, byte-identical to the local build |
 | Source commit | `39e053627dff8f4f038949c4e7a968b601bf527b` (`refactor: update refund memo`) |
 | Branch at deploy | `fix/L02-memo-token-refunds` (left untouched as the audited reference) |
-| Merged to | `feat/add-intent-factory-program` via PR #2 (`22b859d`); rebuilds byte-identical |
+| Merged to | cherry-picked onto `feat/add-intent-factory-program` (now `main`) and squash-merged via PR #2 (`22b859d`); rebuilds byte-identical |
 | Reproducible | clean build of that commit yields the same sha256 |
 | Actual cost | 0.750500498 SOL |
 | Held in ProgramData | 0.74876376 SOL, recoverable via close |

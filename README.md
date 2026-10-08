@@ -68,9 +68,10 @@ cmp target/deploy/intent_factory.so /tmp/onchain.so && echo "byte-for-byte ident
 
 Both files must be 107,408 bytes and hash to `62fc710f…1320f`.
 
-Anchor on the **binary hash**, not commit SHAs. The audit report's scope is `c6a9cea`, and the deployed
-binary was built from `39e0536`, the L-02 fix on `fix/L02-memo-token-refunds`. #1 and #2 squash-merged
-those branches into `main`, so its commit ids differ while its build matches the deployed bytes.
+Anchor on the **binary hash**, not commit SHAs. The audit report's scope is `c6a9cea`, which #1
+squash-merged into `main` unchanged. The L-02 fix is on `fix/L02-memo-token-refunds` (the fix review
+cites `72e0b44`; the deployed build is `39e0536`), and #2 squash-merged a cherry-pick of it. So
+`main`'s commit ids differ while its build matches the deployed bytes.
 
 A build of the current tree includes variants 3–4 and does not match, hence the checkout; the builds
 and both deployment options are in [`DEPLOY.md`](./DEPLOY.md).
