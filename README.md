@@ -31,7 +31,7 @@ Audit report: [`audits/Li-Fi-security-review_2026-07-27.pdf`](./audits/Li-Fi-sec
 **The audited bytes are reproduced by `main` at `9c4b661` (tag `v1.0.0-audited`).** The L-02 fix landed in #2, so that commit compiles to the same bytes that were audited and deployed.
 
 > **Post-audit addition: `execute_bridge` (variant 3) and `refund_foreign_bridge` (variant 4).** The
-> audit does not cover them, and a build that contains them does not match the hash below. The addition
+> audit does not cover them, and a build that contains them does not match the audited hash below. The addition
 > is **purely additive**: `execute.rs`, `refund.rs`, `refund_foreign.rs`, `helpers.rs`, `constants.rs`
 > and `intent_hash.rs` are identical to `9c4b661`, which rebuilds the audited bytes. Tests pin
 > `execute.rs` by sha256 (`bridge::cpi_scan::tests::execute_rs_is_unchanged_since_the_audit`) and
@@ -52,12 +52,23 @@ Audit report: [`audits/Li-Fi-security-review_2026-07-27.pdf`](./audits/Li-Fi-sec
 | Program id | `CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz` |
 | Deployed slot | `440095082` |
 | Binary | 107,408 bytes, sha256 `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f` |
+| Source commit | `39e0536` (tag `v1.0.0-deployed`); `main` at `9c4b661` builds the same bytes |
+
+Variants 3–4 are live, unaudited, as a separate bridge-only program
+([option B in `DEPLOY.md`](./DEPLOY.md#option-b-the-bridge-only-program)):
+
+| | |
+|---|---|
+| Program id | `6Umca78X9UUbNzuAikZXE8p5vwFMvpMdfZ1nLFrsXyMs` |
+| Deployed slot | `454334439` |
+| Binary | 115,648 bytes, sha256 `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c` |
+| Source commit | `d6bdc39`, built with `--no-default-features`; later commits change only docs and comments, so this branch's head builds the same bytes |
 
 **Production deployments end frozen.** Their upgrade authority is removed, so no key can change the code
 that signs for funded intent PDAs; until then, that authority is a trust assumption. See
 [`DEPLOY.md`](./DEPLOY.md#production-deployments-are-frozen).
 
-### Verify a build against the deployed program
+### Verify a build against the audited deployment
 
 ```bash
 git checkout v1.0.0-audited   # main at 9c4b661
@@ -68,10 +79,11 @@ cmp target/deploy/intent_factory.so /tmp/onchain.so && echo "byte-for-byte ident
 
 Both files must be 107,408 bytes and hash to `62fc710f…1320f`.
 
-Anchor on the **binary hash**, not commit SHAs. The audit report's scope is `c6a9cea`, which #1
-squash-merged into `main` unchanged. The L-02 fix is on `fix/L02-memo-token-refunds` (the fix review
-cites `72e0b44`; the deployed build is `39e0536`), and #2 squash-merged a cherry-pick of it. So
-`main`'s commit ids differ while its build matches the deployed bytes.
+Anchor on the **binary hash**, not commit SHAs. The audit report's scope is `c6a9cea` (tag
+`v1.0.0-audit-scope`), which #1 squash-merged into `main` unchanged. The L-02 fix is on
+`fix/L02-memo-token-refunds` (the fix review cites `72e0b44`; the deployed build is `39e0536`), and #2
+squash-merged a cherry-pick of it. So `main`'s commit ids differ while its build matches the deployed
+bytes.
 
 A build of the current tree includes variants 3–4 and does not match, hence the checkout; the builds
 and both deployment options are in [`DEPLOY.md`](./DEPLOY.md).

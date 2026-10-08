@@ -105,7 +105,7 @@ Deployed to mainnet in slot `440095082`, verified 2026-08-18.
 | Authority at deploy | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy` (superseded 2026-09-03 — see Authority transfer) |
 | Data length | 107,408 bytes (exact fit) |
 | On-chain sha256 | `62fc710f…1320f`, byte-identical to the local build |
-| Source commit | `39e053627dff8f4f038949c4e7a968b601bf527b` (`refactor: update refund memo`) |
+| Source commit | `39e053627dff8f4f038949c4e7a968b601bf527b` (`refactor: update refund memo`), tag `v1.0.0-deployed` |
 | Branch at deploy | `fix/L02-memo-token-refunds` (left untouched as the audited reference) |
 | Merged to | cherry-picked onto `feat/add-intent-factory-program` (now `main`) and squash-merged via PR #2 (`22b859d`); rebuilds byte-identical |
 | Reproducible | clean build of that commit yields the same sha256 |
