@@ -28,7 +28,7 @@ Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentF
 
 Audit report: [`audits/Li-Fi-security-review_2026-07-27.pdf`](./audits/Li-Fi-security-review_2026-07-27.pdf).
 
-**The audited bytes are reproduced by `feat/add-intent-factory-program` at `9c4b661`.** The L-02 fix landed in #2, so that commit compiles to the same bytes that were audited and deployed.
+**The audited bytes are reproduced by `main` at `9c4b661`.** The L-02 fix landed in #2, so that commit compiles to the same bytes that were audited and deployed.
 
 > **Post-audit addition: `execute_bridge` (variant 3) and `refund_foreign_bridge` (variant 4).** The
 > audit does not cover them, and a build that contains them does not match the hash below. The addition
@@ -69,8 +69,8 @@ Both files must be 107,408 bytes and hash to `62fc710f…1320f`.
 
 Anchor on the **binary hash**, not commit SHAs: the fix was cherry-picked onto this branch, so commit ids differ from the branch it was audited on while the compiled bytes do not.
 
-This check reproduces the *audited* build: run it at the tip of `feat/add-intent-factory-program`
-(`9c4b661`), which rebuilds the audited bytes. A build of the current tree includes variants 3–4 and
+This check reproduces the *audited* build: run it at `9c4b661` on `main`, which rebuilds the audited
+bytes. A build of the current tree includes variants 3–4 and
 does not match; the builds and both deployment options are in [`DEPLOY.md`](./DEPLOY.md).
 
 ---
