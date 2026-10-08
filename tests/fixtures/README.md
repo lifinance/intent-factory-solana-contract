@@ -19,7 +19,7 @@ LiFi's OIF `InputSettlerEscrow` (`LiFiRp8RM7nJUZyUYC9FPPpDr7sAy5XPfBN6ABzBgT7`),
 
 The `execute_bridge` suite runs the carrier's **real** program rather than a mock, so the account
 constraints, the Borsh order encoding and the escrow-PDA derivation the tests rely on are the
-carrier's own. `helpers::settler_elf_sha256_is_pinned` fails if the committed bytes change.
+carrier's own. `execute_bridge::settler_elf_sha256_is_pinned` fails if the committed bytes change.
 
 **The settler is upgradeable** (authority `DED5bXSyFUL8YDFF8jZ5o7Aj7vpzhKvS8CgKw6MYHQY1`), so the
 deployed program can move out from under this fixture. Re-dump periodically:

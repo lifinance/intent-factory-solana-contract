@@ -22,7 +22,7 @@
 //! attestation for consistency with the order, and the intents protocol accepts
 //! any signer as attestator — so an order naming another oracle would let its
 //! author finalise against a forged proof. They stay out of the commitment so the
-//! deposit address is carrier-neutral; a LiFi rotation is a program upgrade.
+//! deposit address is carrier-neutral; a LiFi rotation needs a new build (see `DEPLOY.md`).
 //!
 //! Layout verified byte-for-byte against a live mainnet `open`
 //! (`5SB7LgJG…HSYZh`, slot 447542629) and a live sponsored PDA-source route; the
@@ -56,7 +56,7 @@ pub const ORDER_CONTEXT_SEED: &[u8] = b"order_context";
 /// `49zLKETMq34CUC2E2wL1xvv6uN2AUgyhjVX221mjE3Rw` — the Polymer oracle's state
 /// account on Solana, the order's `input_oracle`: whose attestations the settler
 /// honours. Identical in every captured and executed order, and the value the
-/// solver pins off-chain (`lifi-intents-oif.ts`). A rotation is a program upgrade.
+/// solver pins off-chain (`lifi-intents-oif.ts`). A rotation needs a new build.
 pub const INPUT_ORACLE: Address = Address::new_from_array([
     0x2e, 0xe0, 0x88, 0xac, 0xe4, 0xac, 0x03, 0x0d, 0x22, 0x66, 0xe5, 0x0d, 0x82, 0x9f, 0xee, 0xac,
     0x73, 0xd1, 0xac, 0xb1, 0x3e, 0x58, 0x25, 0xef, 0x83, 0x5d, 0x6f, 0x33, 0x18, 0x80, 0x47, 0x96,
