@@ -136,16 +136,16 @@ The captured sponsored route (`tests/fixtures/lifi_intents_open_sponsored.bin`),
 | `execute_bridge` ix data | 452 B = 35 + (4 + 2·2 + 393) + (4 + 2·1 + 10) |
 | Compute units | 121,546 for the `open` alone under Mollusk (`execute_bridge_opens_a_lifi_intents_order`), 156 of them the refund-horizon bind and its clock read |
 
-On mainnet, the first funded execution on the live program (`3dn2pp8D…`, slot 453852532, 6 USDC
-Solana → Arbitrum), measured on the deployed build (`226225c6…`). This head changes no wire byte: it
-removes checks that could not fire and adds the refund-horizon bind, which reads the clock through a
-syscall rather than an account.
+On mainnet, the first funded execution on the live program (`2GNqZWPP…`, slot 454345617, 6 USDC
+Solana → Arbitrum with a 1 % integrator fee), measured on the deployed build of this head
+(`762cc4cf…`). The refund-horizon bind reads the clock through a syscall, so it adds no account and no
+byte.
 
 | | |
 |---|---|
 | **v0 transaction** | **1,051 B** — 181 B of headroom; one signature, 11 static keys and one lookup table loading 7 more |
 | `execute_bridge` ix data | 491 B, five CPI blocks, 39 account metas |
-| Compute units | 138,183 for the whole transaction |
+| Compute units | 150,622 for the whole transaction |
 
 ---
 

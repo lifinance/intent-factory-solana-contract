@@ -398,13 +398,17 @@ with a hook program set. Rehearse on devnet first.
 
 | | |
 |---|---|
-| Program id | `5fXnAjoWPjxoJH7DXvu8ZoBn1tGqrVKqm2CGN6yzLAZh` |
-| ProgramData address | `DDdxaqNsP1HJwa4GxYbi5hCm7BGZzj7J5eAZmEMyXe5w` |
-| Deployed | slot `453842501`, 2026-10-06, signature `uRdNdP7xKLe6GpHu4pG3whP4AVAFansb5CK2mM32dTE8EqLed7VZecVV2PCwzQ9zQBLpwKauYirAL4zSQBAnwBD` |
-| Bytes | the bridge-only build of `7654c75`: 115,264 bytes, sha256 `226225c68fa939eec3e0f78ac390a8c59c4be6d48143ae7e194c6f339a6385a4`, exact fit, byte-identical on chain. The current bridge-only build in [Builds](#builds), which adds the EXBE-608 refund horizon, is not deployed yet |
+| Program id | `6Umca78X9UUbNzuAikZXE8p5vwFMvpMdfZ1nLFrsXyMs` |
+| ProgramData address | `7QSG3WpGJ6RQ5SMSmdcfjJPszx2Y5irDHaNJDxiDwPS4` |
+| Deployed | slot `454334439`, 2026-10-07, signature `3v9ArS2piKHnRbia4Wnxa2S6qMqdvq42R2jTGsM1snNqFMxpWdrS8gCB9G9Jxr3EoiwqKYGgqHKUTQLpuhZEVsDQ` |
+| Bytes | the bridge-only build of `d6bdc39` in [Builds](#builds): 115,648 bytes, sha256 `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c`, exact fit, byte-identical on chain |
 | Upgrade authority | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy`, an open decision (see [Bridge program authority](#bridge-program-authority)) |
-| Program keypair | `deploy-keys/intent_factory-bridge-5-keypair.json` (gitignored) |
-| Held in ProgramData | 0.58641996 SOL, recoverable via close |
+| Program keypair | `deploy-keys/intent_factory-bridge-6-keypair.json` (gitignored) |
+| Held in ProgramData | 0.58837068 SOL, recoverable via close |
+
+It replaced `5fXnAjoWPjxoJH7DXvu8ZoBn1tGqrVKqm2CGN6yzLAZh`, the bridge-only build of `7654c75`, closed in
+slot `454333668` (signature `cCoc45rmWNjPEww2bctkENPWD1zR7FR9DXiUDdbbjraCjHRsGqLoqseQERKAaQsuRJuM8fBaL3FVx4KVkWR6z4r`)
+after every bundle minted against it was confirmed to hold no lamports and no token account.
 
 ### Deploy a bridge-only program
 
@@ -491,7 +495,7 @@ program moved its authority off that key for this reason (see [Authority transfe
 To do the same here:
 
 ```bash
-solana program set-upgrade-authority 5fXnAjoWPjxoJH7DXvu8ZoBn1tGqrVKqm2CGN6yzLAZh \
+solana program set-upgrade-authority 6Umca78X9UUbNzuAikZXE8p5vwFMvpMdfZ1nLFrsXyMs \
   --new-upgrade-authority 6kSVPt33de1WyPWsUvKrQirYVpHdTQDAQYkShuUboijB \
   -u mainnet-beta
 ```
