@@ -19,7 +19,12 @@ For transaction-byte sizing of the instructions, see [`SIZE.md`](./SIZE.md).
 
 ## Audit and deployed program
 
-Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentFactory_July26_MERGED/issues) — two Low-severity findings. **L-02** (refunds to memo-required Token-2022 accounts) was fixed and re-audited as closed.
+Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentFactory_July26_MERGED/issues) — two Low-severity findings:
+
+- **L-01**: withheld transfer fees on a Token-2022 vault block its close. Resolved without a program change:
+  the refund transaction runs the permissionless `HarvestWithheldTokensToMint` first.
+- **L-02**: refunds to memo-required Token-2022 accounts failed. Fixed in #2: the program sends a memo right
+  before the transfer. Re-audited as closed.
 
 Audit report: _link to be added_.
 
@@ -34,11 +39,11 @@ Audit report: _link to be added_.
 > `proptest_bridge` holds its CPI framing parser against `parser_mirror`.
 >
 > Other changes to pre-existing files: module declarations and `v1` feature gates in `src/lib.rs` and
-> `src/instructions/mod.rs`, two dispatcher arms in `src/lib.rs`, error codes 19–34 in `src/errors.rs`,
+> `src/instructions/mod.rs`, two dispatcher arms in `src/lib.rs`, error codes 19–35 in `src/errors.rs`,
 > and in `Cargo.toml` the `v1` feature (on by default), one dependency and one dev-dependency.
 >
 > The audit scope for this addition is variants `3` and `4`: `src/bridge/`,
-> `src/instructions/execute_bridge.rs`, `src/instructions/refund_foreign_bridge.rs`, error codes 19–34
+> `src/instructions/execute_bridge.rs`, `src/instructions/refund_foreign_bridge.rs`, error codes 19–35
 > and their dispatcher arms. It is the same whether the full build or the bridge-only build is deployed
 > (see [`DEPLOY.md`](./DEPLOY.md)).
 
@@ -427,6 +432,10 @@ part of the commitment, and changing them requires deploying a new build of the 
 - `input_oracle` = `49zLKETMq34CUC2E2wL1xvv6uN2AUgyhjVX221mjE3Rw` (Polymer oracle state account on Solana)
 - `outputs[0].oracle` = `0x008c3800f3ad9b3b662d002e90cc00000000ee17` (Polymer EVM oracle)
 - `outputs[0].settler` = `0x75220b7600c300005038432a0000f308e0000068` (`OutputSettlerSimple`)
+
+The settler itself is an upgradeable third-party program (authority `DED5bXSyFUL8YDFF8jZ5o7Aj7vpzhKvS8CgKw6MYHQY1`),
+so its behaviour can change under this one, including when its `refund` opens, which `refund_after` relies
+on. The tests run a pinned dump of its mainnet ELF; `tests/fixtures/README.md` covers the pin and the re-dump.
 
 ---
 
