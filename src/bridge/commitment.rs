@@ -37,7 +37,7 @@
 
 use pinocchio::{error::ProgramError, Address};
 
-use crate::bridge::reader::read_bytes32;
+use crate::bridge::reader::take;
 use crate::errors::IntentSolverError;
 use crate::helpers::read_u64_le;
 use crate::intent_hash::INTENT_PDA_SEED;
@@ -92,13 +92,13 @@ impl Terms {
     /// address and fail `InvalidPda` with the funds untouched. That is the same
     /// argument v1 already makes for `bound_mint` travelling in data.
     ///
-    /// `read_bytes32` rather than `read_address`: `recipient` and `dest_token`
+    /// `take::<32>` rather than `read_address`: `recipient` and `dest_token`
     /// are frequently EVM words right-aligned in 32 bytes, not Solana addresses.
     pub fn decode(rest: &[u8], cursor: &mut usize) -> Result<Self, ProgramError> {
         // Field order IS the wire order — this must read as `encode` reversed.
         let dest_chain_id = read_u64_le(rest, cursor)?;
-        let recipient = read_bytes32(rest, cursor)?;
-        let dest_token = read_bytes32(rest, cursor)?;
+        let recipient = take::<32>(rest, cursor)?;
+        let dest_token = take::<32>(rest, cursor)?;
         Ok(Terms {
             dest_chain_id,
             recipient,

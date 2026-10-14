@@ -52,23 +52,10 @@ pub fn refund_foreign_bridge(
     let prefix = parse_refund_prefix(rest)?;
 
     // ---- 2. Account header ---------------------------------------------------------------
-    let mut idx = 0usize;
-    let executor = accounts
-        .get(idx)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
-    let pda = accounts
-        .get(idx)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
-    let funder = accounts
-        .get(idx)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
-    let from_program = accounts
-        .get(idx)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
+    let accounts: &[AccountView] = accounts;
+    let [executor, pda, funder, from_program, rest_accounts @ ..] = accounts else {
+        return Err(IntentSolverError::NotEnoughAccounts.into());
+    };
 
     // Either the funder or the executor may authorize a foreign refund. The
     // funder is readonly and never signs in `execute_bridge`; here it is the
@@ -79,18 +66,19 @@ pub fn refund_foreign_bridge(
 
     // ---- 3. From-token path + recovered mint (SOL vs SPL canonical ATA -> ta.mint). The
     //         recovered mint comes from the source ATA and is independent of `bound_mint`. -
-    let (from_is_spl, pda_ata, recovered_mint) = if from_program.address() == &pinocchio_system::ID
-    {
-        (false, None, pinocchio_system::ID)
+    let spl = if from_program.address() == &pinocchio_system::ID {
+        None
     } else if from_program.address() == &pinocchio_token::ID
         || from_program.address() == &pinocchio_token_2022::ID
     {
-        let pa = accounts
-            .get(idx)
-            .ok_or(IntentSolverError::NotEnoughAccounts)?;
-        idx += 1;
-        let mint = verify_spl_source_ata(pda, from_program, pa)?;
-        (true, Some(pa), mint)
+        let [pda_ata, tail @ ..] = rest_accounts else {
+            return Err(IntentSolverError::NotEnoughAccounts.into());
+        };
+        Some((
+            pda_ata,
+            verify_spl_source_ata(pda, from_program, pda_ata)?,
+            tail,
+        ))
     } else {
         return Err(IntentSolverError::WrongTokenProgram.into());
     };
@@ -101,10 +89,10 @@ pub fn refund_foreign_bridge(
         funder.address(),
         &prefix.bound_mint,
         &prefix.terms,
-        prefix.nonce_for_salt(),
+        prefix.head.nonce,
         executor.address(),
-        prefix.min_in_rate,
-        prefix.min_out_rate,
+        prefix.head.min_in_rate,
+        prefix.head.min_out_rate,
     )?;
 
     if pda.address() != &intent.address {
@@ -122,54 +110,37 @@ pub fn refund_foreign_bridge(
     let pda_signers = [Signer::from(&pda_seed_arr)];
 
     // ---- 5. Recover funds to the `funder` account, then close the vault path --------------
-    if from_is_spl {
-        let pda_ata = pda_ata.ok_or(IntentSolverError::NotEnoughAccounts)?;
-        let funder_ata = accounts
-            .get(idx)
-            .ok_or(IntentSolverError::NotEnoughAccounts)?;
-        idx += 1;
-        let mint = accounts
-            .get(idx)
-            .ok_or(IntentSolverError::NotEnoughAccounts)?;
-        idx += 1;
-        let system_program_account = accounts
-            .get(idx)
-            .ok_or(IntentSolverError::NotEnoughAccounts)?;
-        idx += 1;
-        let ata_program = accounts
-            .get(idx)
-            .ok_or(IntentSolverError::NotEnoughAccounts)?;
-        idx += 1;
-        let memo_program = accounts
-            .get(idx)
-            .ok_or(IntentSolverError::NotEnoughAccounts)?;
+    match spl {
+        Some((pda_ata, recovered_mint, tail)) => {
+            let [funder_ata, mint, system_program_account, ata_program, memo_program, ..] = tail
+            else {
+                return Err(IntentSolverError::NotEnoughAccounts.into());
+            };
 
-        // Payer / rent recipient = whichever eligible account signed (prefer funder).
-        let payer = if funder.is_signer() && funder.is_writable() {
-            funder
-        } else if executor.is_signer() && executor.is_writable() {
-            executor
-        } else {
-            return Err(IntentSolverError::SignerNotWritable.into());
-        };
+            // Payer / rent recipient = whichever eligible account signed (prefer funder).
+            let payer = if funder.is_signer() && funder.is_writable() {
+                funder
+            } else if executor.is_signer() && executor.is_writable() {
+                executor
+            } else {
+                return Err(IntentSolverError::SignerNotWritable.into());
+            };
 
-        refund_spl_to_wallet(
-            pda,
-            pda_ata,
-            funder,
-            funder_ata,
-            mint,
-            system_program_account,
-            ata_program,
-            memo_program,
-            from_program,
-            payer,
-            &recovered_mint,
-            &pda_signers,
-        )?;
-    } else {
-        sweep_pda_sol(pda, funder, &pda_signers)?;
+            refund_spl_to_wallet(
+                pda,
+                pda_ata,
+                funder,
+                funder_ata,
+                mint,
+                system_program_account,
+                ata_program,
+                memo_program,
+                from_program,
+                payer,
+                &recovered_mint,
+                &pda_signers,
+            )
+        }
+        None => sweep_pda_sol(pda, funder, &pda_signers),
     }
-
-    Ok(())
 }

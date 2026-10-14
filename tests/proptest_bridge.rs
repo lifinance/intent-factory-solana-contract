@@ -10,7 +10,7 @@
 //! disagree about which byte strings are a valid CPI section, this fails.
 
 use intent_factory::bridge::commitment::Terms;
-use intent_factory::bridge::cpi_scan::{read_overrides, scan_framing};
+use intent_factory::bridge::cpi_scan::scan_framing;
 use intent_factory::bridge::lifi_intents::parse_order;
 use intent_factory::bridge::prefix::{parse_prefix, parse_refund_prefix, RefundBridgePrefix};
 use intent_factory::bridge::ratio::{input_meets_rate, output_meets_rate, RATE_SCALE};
@@ -61,12 +61,12 @@ proptest! {
             for (i, spec) in specs.iter().enumerate() {
                 let block = &framing.blocks[i];
                 prop_assert_eq!(spec.acc_count, block.acc_count);
-                prop_assert_eq!(spec.overrides.len(), block.override_count as usize);
-                prop_assert_eq!(spec.inner_data_len, block.data_end - block.data_start);
+                prop_assert_eq!(spec.overrides.len(), block.overrides.len() / 2);
+                prop_assert_eq!(spec.inner_data_len, block.data.len());
 
-                let pairs = read_overrides(&bytes, block).unwrap();
-                for (j, pair) in spec.overrides.iter().enumerate() {
-                    prop_assert_eq!(*pair, pairs[j]);
+                let pairs = block.overrides.chunks_exact(2).map(|p| (p[0], p[1]));
+                for (spec_pair, pair) in spec.overrides.iter().zip(pairs) {
+                    prop_assert_eq!(*spec_pair, pair);
                 }
             }
         }
@@ -84,7 +84,7 @@ proptest! {
         for (i, spec) in specs.iter().enumerate() {
             let block = &framing.blocks[i];
             prop_assert_eq!(spec.acc_count, block.acc_count);
-            prop_assert_eq!(spec.inner_data_len, block.data_end - block.data_start);
+            prop_assert_eq!(spec.inner_data_len, block.data.len());
         }
     }
 
@@ -128,12 +128,10 @@ proptest! {
 
         let (prefix, cursor) = parse_prefix(&bytes).unwrap();
         prop_assert_eq!(cursor, bytes.len());
-        prop_assert_eq!(cursor, 34);
-        prop_assert_eq!(prefix.min_in_rate, min_in_rate);
-        prop_assert_eq!(prefix.min_out_rate, min_out_rate);
+        prop_assert_eq!(prefix.head.min_in_rate, min_in_rate);
+        prop_assert_eq!(prefix.head.min_out_rate, min_out_rate);
         prop_assert_eq!(prefix.cpi_count, cpi_count);
-        prop_assert_eq!(prefix.is_perpetual(), perpetual);
-        prop_assert_eq!(prefix.nonce_for_salt(), if perpetual { None } else { Some(nonce) });
+        prop_assert_eq!(prefix.head.nonce, if perpetual { None } else { Some(nonce) });
     }
 
     /// `Terms::decode` is `encode`'s exact inverse. The two sit on opposite sides
@@ -187,15 +185,13 @@ proptest! {
         bytes.extend_from_slice(&bound_mint);
         bytes.extend_from_slice(&terms.encode());
         prop_assert_eq!(bytes.len(), RefundBridgePrefix::LEN);
-        prop_assert_eq!(RefundBridgePrefix::LEN, 137);
 
         let prefix = parse_refund_prefix(&bytes).unwrap();
-        prop_assert_eq!(prefix.min_in_rate, min_in_rate);
-        prop_assert_eq!(prefix.min_out_rate, min_out_rate);
+        prop_assert_eq!(prefix.head.min_in_rate, min_in_rate);
+        prop_assert_eq!(prefix.head.min_out_rate, min_out_rate);
         prop_assert_eq!(prefix.bound_mint.as_array(), &bound_mint);
         prop_assert_eq!(prefix.terms, terms);
-        prop_assert_eq!(prefix.is_perpetual(), perpetual);
-        prop_assert_eq!(prefix.nonce_for_salt(), if perpetual { None } else { Some(nonce) });
+        prop_assert_eq!(prefix.head.nonce, if perpetual { None } else { Some(nonce) });
     }
 
     /// A fixed-size payload with anything appended is a caller and a program that

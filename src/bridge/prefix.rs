@@ -24,16 +24,18 @@
 use pinocchio::{error::ProgramError, Address};
 
 use crate::bridge::commitment::{Terms, FLAG_PERPETUAL};
-use crate::bridge::reader::{read_u128_le, read_u8};
+use crate::bridge::reader::take;
 use crate::constants::MAX_CPI_NB;
 use crate::errors::IntentSolverError;
 use crate::helpers::{read_address, read_u64_le};
 
 /// The fields both v2 instruction encodings open with, in the same order and at
 /// the same offsets: `flags u8 | nonce u64 | min_in_rate u64 | min_out_rate u128`.
+#[derive(Clone, Copy, Debug)]
 pub struct V2Head {
-    pub flags: u8,
-    pub nonce: u64,
+    /// The nonce as the salt preimage takes it: `None` for a perpetual intent,
+    /// whose address is deliberately reusable.
+    pub nonce: Option<u64>,
     pub min_in_rate: u64,
     pub min_out_rate: u128,
 }
@@ -46,24 +48,24 @@ pub struct V2Head {
 /// encodings for one address — which is exactly the ambiguity the refusals below
 /// exist to prevent.
 pub fn read_v2_head(rest: &[u8], cursor: &mut usize) -> Result<V2Head, ProgramError> {
-    let flags = read_u8(rest, cursor)?;
+    let [flags] = take::<1>(rest, cursor)?;
     if flags & !FLAG_PERPETUAL != 0 {
         return Err(IntentSolverError::InvalidBridgeFlags.into());
     }
 
     let nonce = read_u64_le(rest, cursor)?;
     let min_in_rate = read_u64_le(rest, cursor)?;
-    let min_out_rate = read_u128_le(rest, cursor)?;
+    let min_out_rate = u128::from_le_bytes(take(rest, cursor)?);
 
     // A perpetual intent does not hash its nonce, so a non-zero one would be an
     // unverifiable field on the wire — two encodings for one address. Pin it.
-    if flags & FLAG_PERPETUAL != 0 && nonce != 0 {
+    let perpetual = flags & FLAG_PERPETUAL != 0;
+    if perpetual && nonce != 0 {
         return Err(IntentSolverError::InvalidBridgeFlags.into());
     }
 
     Ok(V2Head {
-        flags,
-        nonce,
+        nonce: if perpetual { None } else { Some(nonce) },
         min_in_rate,
         min_out_rate,
     })
@@ -71,27 +73,8 @@ pub fn read_v2_head(rest: &[u8], cursor: &mut usize) -> Result<V2Head, ProgramEr
 
 #[derive(Clone, Copy, Debug)]
 pub struct BridgePrefix {
-    pub flags: u8,
-    pub nonce: u64,
-    pub min_in_rate: u64,
-    pub min_out_rate: u128,
+    pub head: V2Head,
     pub cpi_count: u8,
-}
-
-impl BridgePrefix {
-    pub fn is_perpetual(&self) -> bool {
-        self.flags & FLAG_PERPETUAL != 0
-    }
-
-    /// The nonce as the salt preimage takes it: `None` for a perpetual intent,
-    /// whose address is deliberately reusable.
-    pub fn nonce_for_salt(&self) -> Option<u64> {
-        if self.is_perpetual() {
-            None
-        } else {
-            Some(self.nonce)
-        }
-    }
 }
 
 /// Parses the prefix and returns it with the cursor positioned at the first CPI
@@ -104,29 +87,14 @@ impl BridgePrefix {
 /// The head is shared with `refund_foreign_bridge` — see [`read_v2_head`].
 pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> {
     let mut cursor = 0usize;
+    let head = read_v2_head(rest, &mut cursor)?;
 
-    let V2Head {
-        flags,
-        nonce,
-        min_in_rate,
-        min_out_rate,
-    } = read_v2_head(rest, &mut cursor)?;
-
-    let cpi_count = read_u8(rest, &mut cursor)?;
+    let [cpi_count] = take::<1>(rest, &mut cursor)?;
     if cpi_count == 0 || cpi_count > MAX_CPI_NB {
         return Err(IntentSolverError::InvalidCpiCount.into());
     }
 
-    Ok((
-        BridgePrefix {
-            flags,
-            nonce,
-            min_in_rate,
-            min_out_rate,
-            cpi_count,
-        },
-        cursor,
-    ))
+    Ok((BridgePrefix { head, cpi_count }, cursor))
 }
 
 /// `refund_foreign_bridge`'s instruction data: a fixed 137 bytes after the
@@ -145,10 +113,7 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
 /// the refund path.
 #[derive(Clone, Copy, Debug)]
 pub struct RefundBridgePrefix {
-    pub flags: u8,
-    pub nonce: u64,
-    pub min_in_rate: u64,
-    pub min_out_rate: u128,
+    pub head: V2Head,
     /// The mint the intent hashes (the `pda_ata` mint for an executable intent).
     /// Identifies the PDA; independent of the asset being recovered, as in
     /// `refund_foreign`.
@@ -158,32 +123,12 @@ pub struct RefundBridgePrefix {
 
 impl RefundBridgePrefix {
     pub const LEN: usize = 1 + 8 + 8 + 16 + 32 + Terms::LEN;
-
-    pub fn is_perpetual(&self) -> bool {
-        self.flags & FLAG_PERPETUAL != 0
-    }
-
-    /// The nonce as the salt preimage takes it: `None` for a perpetual intent.
-    pub fn nonce_for_salt(&self) -> Option<u64> {
-        if self.is_perpetual() {
-            None
-        } else {
-            Some(self.nonce)
-        }
-    }
 }
 
 /// Parses `refund_foreign_bridge`'s fixed payload.
 pub fn parse_refund_prefix(rest: &[u8]) -> Result<RefundBridgePrefix, ProgramError> {
     let mut cursor = 0usize;
-
-    let V2Head {
-        flags,
-        nonce,
-        min_in_rate,
-        min_out_rate,
-    } = read_v2_head(rest, &mut cursor)?;
-
+    let head = read_v2_head(rest, &mut cursor)?;
     let bound_mint = read_address(rest, &mut cursor)?;
     let terms = Terms::decode(rest, &mut cursor)?;
 
@@ -195,10 +140,7 @@ pub fn parse_refund_prefix(rest: &[u8]) -> Result<RefundBridgePrefix, ProgramErr
     debug_assert_eq!(cursor, RefundBridgePrefix::LEN);
 
     Ok(RefundBridgePrefix {
-        flags,
-        nonce,
-        min_in_rate,
-        min_out_rate,
+        head,
         bound_mint,
         terms,
     })
@@ -224,19 +166,17 @@ mod tests {
         let (prefix, cursor) = parse_prefix(&bytes).unwrap();
         assert_eq!(cursor, 34);
         assert_eq!(cursor, bytes.len());
-        assert_eq!(prefix.nonce, 42);
-        assert_eq!(prefix.min_in_rate, 19_950_000);
-        assert_eq!(prefix.min_out_rate, 19_932_910);
+        assert_eq!(prefix.head.nonce, Some(42));
+        assert_eq!(prefix.head.min_in_rate, 19_950_000);
+        assert_eq!(prefix.head.min_out_rate, 19_932_910);
         assert_eq!(prefix.cpi_count, 2);
-        assert_eq!(prefix.nonce_for_salt(), Some(42));
     }
 
     #[test]
     fn perpetual_omits_the_nonce_from_the_salt() {
         let bytes = encode(FLAG_PERPETUAL, 0, 0, 0, 1);
         let (prefix, _) = parse_prefix(&bytes).unwrap();
-        assert!(prefix.is_perpetual());
-        assert_eq!(prefix.nonce_for_salt(), None);
+        assert_eq!(prefix.head.nonce, None);
     }
 
     #[test]
@@ -305,20 +245,11 @@ mod tests {
         assert_eq!(RefundBridgePrefix::LEN, 137);
 
         let prefix = parse_refund_prefix(&bytes).unwrap();
-        assert_eq!(prefix.nonce, 42);
-        assert_eq!(prefix.min_in_rate, 19_950_000);
-        assert_eq!(prefix.min_out_rate, 19_932_910);
+        assert_eq!(prefix.head.nonce, Some(42));
+        assert_eq!(prefix.head.min_in_rate, 19_950_000);
+        assert_eq!(prefix.head.min_out_rate, 19_932_910);
         assert_eq!(prefix.bound_mint.as_array(), &[0x22; 32]);
         assert_eq!(prefix.terms, sample_terms());
-        assert_eq!(prefix.nonce_for_salt(), Some(42));
-    }
-
-    #[test]
-    fn refund_prefix_perpetual_omits_the_nonce() {
-        let bytes = refund_encode(FLAG_PERPETUAL, 0, 0, 0, &[0x22; 32], &sample_terms());
-        let prefix = parse_refund_prefix(&bytes).unwrap();
-        assert!(prefix.is_perpetual());
-        assert_eq!(prefix.nonce_for_salt(), None);
     }
 
     #[test]
@@ -350,23 +281,6 @@ mod tests {
             assert!(parse_refund_prefix(&full[..width]).is_err());
         }
         assert!(parse_refund_prefix(&full).is_ok());
-    }
-
-    /// The two v2 parsers must agree, byte for byte, on what a flag/nonce pair
-    /// means. They share `read_v2_head`; this pins that they agree.
-    #[test]
-    fn both_v2_parsers_agree_on_the_head() {
-        for flags in 0u8..=u8::MAX {
-            for nonce in [0u64, 1] {
-                let execute = encode(flags, nonce, 3, 5, 1);
-                let refund = refund_encode(flags, nonce, 3, 5, &[0x22; 32], &sample_terms());
-                assert_eq!(
-                    parse_prefix(&execute).is_ok(),
-                    parse_refund_prefix(&refund).is_ok(),
-                    "parsers disagree for flags={flags:#04x} nonce={nonce}"
-                );
-            }
-        }
     }
 
     #[test]

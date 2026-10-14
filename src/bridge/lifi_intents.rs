@@ -32,10 +32,7 @@ use pinocchio::{error::ProgramError, Address};
 
 use crate::bridge::commitment::Terms;
 use crate::bridge::policy::{CarrierFacts, InnerAccounts, Slots};
-use crate::bridge::reader::{
-    assert_consumed, read_bytes32, read_len_prefixed, read_u128_le, read_u256_be_as_u128,
-    read_u256_be_as_u64, read_u32_le,
-};
+use crate::bridge::reader::{read_len_prefixed, read_u256_be_low, take};
 use crate::errors::IntentSolverError;
 use crate::helpers::{associated_token_address, read_address, read_u64_le};
 
@@ -140,11 +137,11 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
 
     let mut cursor = 0usize;
     let user = read_address(order_bytes, &mut cursor)?;
-    let _nonce = read_u128_le(order_bytes, &mut cursor)?;
-    let origin_chain_id = read_u128_le(order_bytes, &mut cursor)?;
-    let expires = read_u32_le(order_bytes, &mut cursor)?;
+    let _nonce = take::<16>(order_bytes, &mut cursor)?;
+    let origin_chain_id = u128::from_le_bytes(take(order_bytes, &mut cursor)?);
+    let expires = u32::from_le_bytes(take(order_bytes, &mut cursor)?);
     // The settler enforces its own fill window; the policy bounds only `expires`.
-    let _fill_deadline = read_u32_le(order_bytes, &mut cursor)?;
+    let _fill_deadline = take::<4>(order_bytes, &mut cursor)?;
     // The source-side trust root: whose attestations the settler will honour.
     if read_address(order_bytes, &mut cursor)? != INPUT_ORACLE {
         return Err(IntentSolverError::CarrierDataMismatch.into());
@@ -152,23 +149,23 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
     let input_token = read_address(order_bytes, &mut cursor)?;
     let input_amount = read_u64_le(order_bytes, &mut cursor)?;
 
-    let outputs_len = read_u32_le(order_bytes, &mut cursor)?;
+    let outputs_len = u32::from_le_bytes(take(order_bytes, &mut cursor)?);
     if outputs_len != 1 {
         return Err(IntentSolverError::MalformedCarrierData.into());
     }
 
     // The destination-side trust roots: the oracle that proves the fill and
     // the settler that pays it.
-    if read_bytes32(order_bytes, &mut cursor)? != OUTPUT_ORACLE {
+    if take::<32>(order_bytes, &mut cursor)? != OUTPUT_ORACLE {
         return Err(IntentSolverError::CarrierDataMismatch.into());
     }
-    if read_bytes32(order_bytes, &mut cursor)? != OUTPUT_SETTLER {
+    if take::<32>(order_bytes, &mut cursor)? != OUTPUT_SETTLER {
         return Err(IntentSolverError::CarrierDataMismatch.into());
     }
-    let dest_chain_id = read_u256_be_as_u64(order_bytes, &mut cursor)?;
-    let dest_token = read_bytes32(order_bytes, &mut cursor)?;
-    let output_amount = read_u256_be_as_u128(order_bytes, &mut cursor)?;
-    let recipient = read_bytes32(order_bytes, &mut cursor)?;
+    let dest_chain_id = u64::from_be_bytes(read_u256_be_low(order_bytes, &mut cursor)?);
+    let dest_token = take::<32>(order_bytes, &mut cursor)?;
+    let output_amount = u128::from_be_bytes(read_u256_be_low(order_bytes, &mut cursor)?);
+    let recipient = take::<32>(order_bytes, &mut cursor)?;
 
     let callback_data = read_len_prefixed(order_bytes, &mut cursor)?;
     if !callback_data.is_empty() {
@@ -184,7 +181,11 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
         return Err(IntentSolverError::MalformedCarrierData.into());
     }
 
-    assert_consumed(cursor, order_bytes.len())?;
+    // The payload is fixed-shape, so a trailing byte means the decoder and the
+    // payload disagree.
+    if cursor != order_bytes.len() {
+        return Err(IntentSolverError::MalformedCarrierData.into());
+    }
 
     Ok(OpenOrder {
         user,
