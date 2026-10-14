@@ -7,11 +7,7 @@
 //! the carrier instruction it is about to run, and re-derives the deposit address
 //! from them.
 //!
-//! That inversion is the whole design. The caller never supplies the salt, so it
-//! cannot assert a delivery it is not performing: if the route in front of the
-//! program would send the value to a different chain, recipient or token than the
-//! depositor was promised, the recomputed address simply is not the account
-//! holding the funds, and the transaction fails `InvalidPda`.
+//! See the bridge module docs.
 //!
 //! Variant 3 is SPL-only. A native-SOL v2 intent is never executed — its carrier
 //! would have to name an SPL mint, and there is no ATA to bind — so a System

@@ -42,13 +42,7 @@ pub fn refund_foreign_bridge(
     rest: &[u8],
 ) -> ProgramResult {
     // ---- 1. Parse instruction data (full v2 preimage, incl. the bound mint) --------------
-    // Every field here is a commitment input and nothing else: it selects no
-    // account, no amount and no destination, it only addresses the vault. That is
-    // what makes caller-supplied terms safe on this path where they would not be
-    // on `execute_bridge`'s — a refund performs no delivery, so there is nothing
-    // to misstate, and wrong values simply fail to derive the PDA holding the
-    // funds. Do not use `prefix.terms`, `min_in_rate` or `min_out_rate` for
-    // anything below; doing so would quietly invalidate that argument.
+    // Commitment inputs only; see RefundBridgePrefix.
     let prefix = parse_refund_prefix(rest)?;
 
     // ---- 2. Account header ---------------------------------------------------------------

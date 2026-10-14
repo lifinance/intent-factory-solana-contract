@@ -20,11 +20,7 @@
 //! promise per unit it takes. `policy::bind` compares the carrier's own bytes
 //! against them in proportion to what the vault actually holds.
 //!
-//! `execute_bridge` never receives the salt: it decodes the carrier instruction,
-//! rebuilds the terms from the bytes it is about to execute, recomputes the salt,
-//! and derives the PDA. A route whose terms differ from the ones committed at
-//! mint therefore yields a different PDA and fails `InvalidPda` — the commitment
-//! is verified by address derivation, with no separate comparison to get wrong.
+//! See the bridge module docs.
 //!
 //! The field order of the intent hash is v1's, with `transfer_nb` pinned to 1 and
 //! the single destination slot holding the program id — so the two encodings
@@ -84,13 +80,6 @@ impl Terms {
     }
 
     /// The inverse of `encode`, on the shared cursor readers.
-    ///
-    /// `execute_bridge` never calls this — it rebuilds the terms from the
-    /// carrier's own bytes, because a caller proposing a route must not be
-    /// allowed to state the delivery. `refund_foreign_bridge` does, because a
-    /// refund performs no delivery: wrong terms simply derive a different
-    /// address and fail `InvalidPda` with the funds untouched. That is the same
-    /// argument v1 already makes for `bound_mint` travelling in data.
     ///
     /// `take::<32>` rather than `read_address`: `recipient` and `dest_token`
     /// are frequently EVM words right-aligned in 32 bytes, not Solana addresses.

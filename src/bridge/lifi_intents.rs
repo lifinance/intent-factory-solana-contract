@@ -1,15 +1,6 @@
 //! The `lifiIntents` carrier decoder: LiFi's own OIF `InputSettlerEscrow` on Solana.
 //!
-//! The carrier instruction is `open(order: StandardOrder)`, and its Borsh-encoded
-//! argument *is* the intent: source user, input mint and amount, destination chain,
-//! output token, recipient, exact output amount and both deadlines are all in the
-//! bytes this program is about to execute. Nothing has to be taken on trust from
-//! the quote, and no external evidence has to be forwarded.
-//!
-//! Custody is equally self-evident: every account the settler uses derives from
-//! `order_id = keccak256(borsh(order))`, so the escrow token account can be
-//! recomputed here from the same bytes; `policy::bind` compares it to the account
-//! the caller passed — proving where the value lands without reading one.
+//! See the bridge module docs.
 //!
 //! This module owns shape only: the walk, its refusals, the consistency of the
 //! order with the settler's own account list, and the custody derivation. Every

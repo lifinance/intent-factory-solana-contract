@@ -101,16 +101,14 @@ pub fn parse_prefix(rest: &[u8]) -> Result<(BridgePrefix, usize), ProgramError> 
 /// variant byte, with no CPI section.
 ///
 /// Where `execute_bridge` recovers the terms from the carrier instruction it is
-/// about to run, this carries them on the wire. That is safe for a structurally
-/// different reason than variant 3's inversion: a refund performs no delivery, so
-/// there is nothing for the caller to misstate. Every field here is a pure
-/// commitment input — it selects no account, no amount and no destination, it
-/// only addresses the vault. Wrong values derive a different PDA and fail
-/// `InvalidPda` with the funds untouched.
+/// about to run, this carries them on the wire. That is safe because a refund
+/// performs no delivery, so there is nothing for the caller to misstate. Every
+/// field here is a pure commitment input — it selects no account, no amount and
+/// no destination, it only addresses the vault. Wrong values derive a different
+/// PDA and fail `InvalidPda` with the funds untouched.
 ///
 /// That argument holds only while these fields feed nothing but the commitment.
-/// Do not reach for `terms`, `min_in_rate` or `min_out_rate` anywhere else in
-/// the refund path.
+/// Do not reach for `terms` or the `head` rates anywhere else in the refund path.
 #[derive(Clone, Copy, Debug)]
 pub struct RefundBridgePrefix {
     pub head: V2Head,

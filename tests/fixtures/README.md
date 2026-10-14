@@ -63,8 +63,3 @@ UPDATE_VECTORS=1 SBF_OUT_DIR=target/deploy cargo test --test v2_vectors
 ```
 
 then copy the file across; the SDK spec fails until it follows.
-
-Schema `intent-factory-solana/v2-wire-vectors/2` (2026-09-23, EXBE-615 stage 2): the header carries
-no `amountIn` and the variant-3 data has no `hint_mask` byte, because neither is on the wire or in
-the preimage any more (34-byte prefix, 137-byte refund payload, 189-byte preimage). Every `pda` and
-`dataHex` changed with that layout.
