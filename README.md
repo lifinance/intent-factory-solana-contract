@@ -62,7 +62,7 @@ Variants 3–4 are live, unaudited, as a separate bridge-only program
 | Program id | `6Umca78X9UUbNzuAikZXE8p5vwFMvpMdfZ1nLFrsXyMs` |
 | Deployed slot | `454334439` |
 | Binary | 115,648 bytes, sha256 `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c` |
-| Source commit | `d6bdc39`, built with `--no-default-features`; later commits change only docs and comments, so this branch's head builds the same bytes |
+| Source commit | `d6bdc39`, built with `--no-default-features` |
 
 **Production deployments end frozen.** Their upgrade authority is removed, so no key can change the code
 that signs for funded intent PDAs; until then, that authority is a trust assumption. See

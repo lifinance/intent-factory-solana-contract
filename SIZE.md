@@ -137,7 +137,7 @@ The captured sponsored route (`tests/fixtures/lifi_intents_open_sponsored.bin`),
 | Compute units | 121,546 for the `open` alone under Mollusk (`execute_bridge_opens_a_lifi_intents_order`), 156 of them the refund-horizon bind and its clock read |
 
 On mainnet, the first funded execution on the live program (`2GNqZWPP…`, slot 454345617, 6 USDC
-Solana → Arbitrum with a 1 % integrator fee), measured on the deployed build of this head
+Solana → Arbitrum with a 1 % integrator fee), measured on the deployed build of `d6bdc39`
 (`762cc4cf…`). The refund-horizon bind reads the clock through a syscall, so it adds no account and no
 byte.
 

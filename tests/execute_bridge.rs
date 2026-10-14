@@ -400,7 +400,7 @@ fn execute_bridge_opens_a_lifi_intents_order() {
         result.compute_units_consumed
     );
     assert!(
-        result.compute_units_consumed < 250_000,
+        result.compute_units_consumed < 90_000,
         "compute budget regressed: {}",
         result.compute_units_consumed
     );
