@@ -245,11 +245,11 @@ pub fn build_execute_instruction(
 // ============================================================================
 
 use intent_factory::bridge::commitment::{commit_v2, Terms};
-use intent_factory::bridge::ratio::RATE_SCALE;
-use intent_factory::bridge::carriers::lifi_intents::{
+use intent_factory::bridge::lifi_intents::{
     OPEN_DISCRIMINATOR, ORDER_CONTEXT_SEED, PROGRAM_ID as LIFI_INTENTS_PROGRAM_ID,
     SOLANA_ORIGIN_CHAIN_ID,
 };
+use intent_factory::bridge::ratio::RATE_SCALE;
 
 /// The lifiIntents `InputSettlerEscrow`, as a `Pubkey` for the harness.
 pub const LIFI_INTENTS_ID: Pubkey = Pubkey::new_from_array([
@@ -278,7 +278,7 @@ pub fn settler_keyed_account() -> (Pubkey, Account) {
     assert_eq!(
         LIFI_INTENTS_ID.to_bytes(),
         *LIFI_INTENTS_PROGRAM_ID.as_array(),
-        "harness settler id drifted from the program's registry entry",
+        "harness settler id drifted from the program's lifi_intents::PROGRAM_ID",
     );
     (
         LIFI_INTENTS_ID,

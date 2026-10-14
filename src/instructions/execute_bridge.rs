@@ -34,11 +34,10 @@ use pinocchio::{
 
 use crate::bridge::commitment::commit_v2;
 use crate::bridge::cpi_scan::{bind_accounts, invoke_all, scan_framing};
-use crate::bridge::facts::DecodeCtx;
+use crate::bridge::lifi_intents;
 use crate::bridge::log::log_bytes;
 use crate::bridge::policy::{bind, BindCtx};
 use crate::bridge::prefix::parse_prefix;
-use crate::bridge::{decode_carrier, registered_carrier};
 use crate::errors::IntentSolverError;
 use crate::helpers::{close_pda_ata, read_spl_balance, verify_spl_source_ata};
 use crate::intent_hash::INTENT_PDA_SEED;
@@ -109,7 +108,6 @@ pub fn execute_bridge(
     let carrier_slice = accounts
         .get(carrier_block.acc_start..carrier_block.acc_start + carrier_block.acc_count as usize)
         .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    let carrier_program = carrier_slice[0].address();
     let carrier_accounts = &carrier_slice[1..];
     let carrier_data = rest
         .get(carrier_block.data_start..carrier_block.data_end)
@@ -117,26 +115,17 @@ pub fn execute_bridge(
 
     // ---- 5. Decode the carrier instruction and bind its facts to this intent -------------
     // The decoder owns shape and returns normalized facts; `bind` owns every
-    // comparison with the intent and runs the same way for every carrier.
-    let facts = decode_carrier(
-        carrier_program,
+    // comparison with the intent.
+    let facts = lifi_intents::decode(
         carrier_data,
         carrier_accounts,
-        &DecodeCtx {
-            mint: &mint_pubkey,
-            from_program: from_program.address(),
-        },
+        &mint_pubkey,
+        from_program.address(),
     )?;
-    // The scan admitted this program as a carrier, so the lookup cannot miss;
-    // it refuses with `decode_carrier`'s own fallback code rather than panicking.
-    let carrier = registered_carrier(carrier_program).ok_or(IntentSolverError::NoCarrierCpi)?;
-    // A live cluster's clock is never before 1970. Read as 0, a negative one
-    // would make the horizon refuse every real order rather than pass one.
-    let now = u64::try_from(Clock::get()?.unix_timestamp).unwrap_or(0);
+    let now = Clock::get()?.unix_timestamp;
     let ctx = BindCtx {
         executor: executor.address(),
         pda: pda.address(),
-        funder: funder.address(),
         pda_ata: pda_ata.address(),
         mint: &mint_pubkey,
         from_program: from_program.address(),
@@ -144,16 +133,15 @@ pub fn execute_bridge(
         min_in_rate: prefix.min_in_rate,
         min_out_rate: prefix.min_out_rate,
         now,
-        max_refund_horizon: carrier.max_refund_horizon,
     };
-    let bound = bind(&facts, &ctx, carrier_accounts)?;
+    bind(&facts, &ctx, carrier_accounts)?;
 
     // ---- 6. Rebuild the commitment and verify the PDA ------------------------------------
     let intent = commit_v2(
         program_id,
         funder.address(),
         &mint_pubkey,
-        &bound.terms,
+        &facts.terms,
         prefix.nonce_for_salt(),
         executor.address(),
         prefix.min_in_rate,
@@ -179,7 +167,7 @@ pub fn execute_bridge(
     // Custody is not a header account: `bind` proved this slot holds the account
     // the carrier's own bytes derive, so the snapshot below reads that account.
     let custody = carrier_accounts
-        .get(bound.custody_slot)
+        .get(facts.slots.custody)
         .ok_or(IntentSolverError::CarrierAccountMismatch)?;
 
     // ---- 8. Pre-snapshot the custody balance ---------------------------------------------
@@ -219,7 +207,7 @@ pub fn execute_bridge(
     // have received. The committed share was proven on those bytes in `bind`;
     // this ties them to the value that actually moved, so a route cannot declare
     // one amount and move another.
-    if delta != bound.input_amount {
+    if delta != facts.input_amount {
         return Err(IntentSolverError::CustodyDeltaMismatch.into());
     }
 

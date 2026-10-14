@@ -9,9 +9,9 @@
 //! therefore gets the drift-proof pin variant 0 never could have: if the two ever
 //! disagree about which byte strings are a valid CPI section, this fails.
 
-use intent_factory::bridge::carriers::lifi_intents::parse_order;
 use intent_factory::bridge::commitment::Terms;
 use intent_factory::bridge::cpi_scan::{read_overrides, scan_framing};
+use intent_factory::bridge::lifi_intents::parse_order;
 use intent_factory::bridge::prefix::{parse_prefix, parse_refund_prefix, RefundBridgePrefix};
 use intent_factory::bridge::ratio::{input_meets_rate, output_meets_rate, RATE_SCALE};
 use intent_factory::constants::{MAX_ACC_PER_CPI, MAX_CPI_NB, MAX_OVERRIDE_PER_CPI};

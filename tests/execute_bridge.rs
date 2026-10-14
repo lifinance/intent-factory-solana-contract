@@ -665,19 +665,12 @@ fn forwards_an_order_whose_deadlines_are_inverted_to_the_settler() {
 /// itself, since the settler's `refund` succeeds from that second on.
 const CAPTURED_REFUND_AFTER: i64 = CAPTURED_EXPIRES as i64;
 
-/// The lifiIntents registry horizon, read from the program so the boundary tests
-/// follow it; `the_lifi_intents_entry_allows_three_days` pins its value.
-fn lifi_refund_horizon() -> i64 {
-    use intent_factory::bridge::{carriers::lifi_intents, registered_carrier};
-    let entry = registered_carrier(&lifi_intents::PROGRAM_ID).expect("lifiIntents is registered");
-    i64::try_from(entry.max_refund_horizon).unwrap()
-}
-
 /// One second past the carrier's horizon is refused before the settler runs.
 #[test]
 fn refuses_an_order_whose_refund_opens_beyond_the_horizon() {
     let mut scenario = Scenario::new();
-    scenario.clock = CAPTURED_REFUND_AFTER - lifi_refund_horizon() - 1;
+    scenario.clock =
+        CAPTURED_REFUND_AFTER - intent_factory::bridge::lifi_intents::MAX_REFUND_HORIZON - 1;
     scenario.expect_err(IntentSolverError::BridgeRefundHorizonTooLong);
 }
 
@@ -685,7 +678,8 @@ fn refuses_an_order_whose_refund_opens_beyond_the_horizon() {
 #[test]
 fn opens_an_order_whose_refund_opens_at_the_horizon() {
     let mut scenario = Scenario::new();
-    scenario.clock = CAPTURED_REFUND_AFTER - lifi_refund_horizon();
+    scenario.clock =
+        CAPTURED_REFUND_AFTER - intent_factory::bridge::lifi_intents::MAX_REFUND_HORIZON;
     let (mollusk, ix, accounts, _, custody) = scenario.build();
     let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
     assert_eq!(token_amount(&account_in(&result, &custody).data), AMOUNT_IN);

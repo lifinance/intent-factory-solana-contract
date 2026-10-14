@@ -57,11 +57,10 @@ pub const FLAG_PERPETUAL: u8 = 1;
 
 /// The user-intent terms a cross-chain bundle commits to.
 ///
-/// Normalized across carriers on purpose: this is what the *user* asked for
-/// (where the value goes, to whom, in what asset), never a carrier's internal
-/// plumbing. Carrier-specific pins (oracles, settlers, provers) are deliberately
-/// absent — each carrier's decoder pins them as code constants, and hashing
-/// them here would make the deposit address carrier-specific.
+/// This is what the *user* asked for (where the value goes, to whom, in what
+/// asset), never the carrier's internal plumbing. The carrier's pins (oracles,
+/// settlers) are deliberately absent — the decoder pins them as code constants,
+/// and hashing them here would make the deposit address carrier-specific.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Terms {
     pub dest_chain_id: u64,

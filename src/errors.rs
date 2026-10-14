@@ -35,9 +35,9 @@ pub enum IntentSolverError {
     HintNotAllowed = 21,
     /// Reserved: see `InvalidHintMask`.
     MissingTermHint = 22,
-    /// No CPI in the batch targets a registered carrier program.
+    /// No CPI in the batch targets the lifiIntents settler.
     NoCarrierCpi = 23,
-    /// More than one CPI targets a registered carrier program.
+    /// More than one CPI targets the lifiIntents settler.
     MultipleCarrierCpis = 24,
     /// The carrier CPI's instruction data is too short for a discriminator, or
     /// the discriminator is not one this arm decodes.
@@ -65,8 +65,8 @@ pub enum IntentSolverError {
     /// The carrier promises less destination output per unit it takes than the
     /// committed rate (`min_out_rate`).
     BridgeOutputBelowMin = 34,
-    /// The carrier's refund opens further after execution than its registry
-    /// entry's `max_refund_horizon` allows.
+    /// The carrier's refund opens further after execution than
+    /// `lifi_intents::MAX_REFUND_HORIZON` allows.
     BridgeRefundHorizonTooLong = 35,
 }
 

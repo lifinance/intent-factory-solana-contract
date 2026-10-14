@@ -25,7 +25,7 @@ use pinocchio::{
     AccountView, Address, ProgramResult,
 };
 
-use crate::bridge::is_registered_carrier;
+use crate::bridge::lifi_intents;
 use crate::bridge::reader::read_u8;
 use crate::constants::{
     FLAG_INNER_SIGNER, FLAG_INNER_WRITABLE, MAX_ACC_PER_CPI, MAX_CPI_NB, MAX_OVERRIDE_PER_CPI,
@@ -60,7 +60,7 @@ pub struct Framing {
 #[derive(Clone, Copy, Debug)]
 pub struct Scan {
     pub framing: Framing,
-    /// Index of the block whose callee is the registered carrier.
+    /// Index of the block whose callee is the carrier.
     pub carrier: u8,
 }
 
@@ -170,7 +170,7 @@ pub fn bind_accounts(
             return Err(IntentSolverError::CpiProgramDenied.into());
         }
 
-        if is_registered_carrier(program_id_inner) {
+        if program_id_inner == &lifi_intents::PROGRAM_ID {
             if carrier.is_some() {
                 return Err(IntentSolverError::MultipleCarrierCpis.into());
             }

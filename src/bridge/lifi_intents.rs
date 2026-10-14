@@ -14,7 +14,7 @@
 //! This module owns shape only: the walk, its refusals, the consistency of the
 //! order with the settler's own account list, and the custody derivation. Every
 //! comparison with the intent — mint, floors, the PDA in the debited slots, the
-//! executor as sponsor — is `policy::bind`'s, the same for every carrier.
+//! executor as sponsor — is `policy::bind`'s.
 //!
 //! The oracle, settler and exclusive-filler context inside the order are the
 //! carrier's trust roots, and this module pins them as code constants. The settler
@@ -30,7 +30,8 @@
 
 use pinocchio::{error::ProgramError, Address};
 
-use crate::bridge::facts::{CarrierDecoder, CarrierFacts, DecodeCtx, InnerAccounts, Slots};
+use crate::bridge::commitment::Terms;
+use crate::bridge::policy::{CarrierFacts, InnerAccounts, Slots};
 use crate::bridge::reader::{
     assert_consumed, read_bytes32, read_len_prefixed, read_u128_le, read_u256_be_as_u128,
     read_u256_be_as_u64, read_u32_le,
@@ -49,6 +50,10 @@ pub const OPEN_DISCRIMINATOR: [u8; 8] = [0xe4, 0xdc, 0x9b, 0x47, 0xc7, 0xbd, 0x3
 
 /// LiFi's chain id for Solana mainnet, as the order's `origin_chain_id`.
 pub const SOLANA_ORIGIN_CHAIN_ID: u128 = 1_151_111_081_099_710;
+
+/// The longest, in seconds after execution, the settler may hold the input before
+/// its permissionless refund opens.
+pub const MAX_REFUND_HORIZON: i64 = 3 * 24 * 60 * 60;
 
 /// Seed of the per-order context PDA the escrow token account belongs to.
 pub const ORDER_CONTEXT_SEED: &[u8] = b"order_context";
@@ -104,10 +109,8 @@ pub struct OpenOrder {
     pub expires: u32,
     pub input_token: Address,
     pub input_amount: u64,
-    pub dest_chain_id: u64,
-    pub dest_token: [u8; 32],
+    pub terms: Terms,
     pub output_amount: u128,
-    pub recipient: [u8; 32],
     pub order_id: [u8; 32],
 }
 
@@ -189,10 +192,12 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
         expires,
         input_token,
         input_amount,
-        dest_chain_id,
-        dest_token,
+        terms: Terms {
+            dest_chain_id,
+            recipient,
+            dest_token,
+        },
         output_amount,
-        recipient,
         order_id: order_id(order_bytes),
     })
 }
@@ -206,76 +211,68 @@ pub fn order_context(order_id: &[u8; 32]) -> Result<Address, ProgramError> {
     Ok(order_context)
 }
 
-pub struct LifiIntents;
+/// Parses the order and checks it against the settler's own account list.
+///
+/// The order must name, as its `user`, the account the settler debits, and
+/// its `order_context` slot must hold the PDA its own bytes derive; bytes
+/// that contradict the account list they ship with are refused here. Which
+/// account those slots must be for *this intent* is `policy::bind`'s call.
+///
+/// Custody is the canonical ATA of `order_context` for the verified source
+/// `mint` under `token_program` — deriving it here rather than trusting the
+/// account the caller placed in the CPI is what makes "the funds went to this
+/// carrier's escrow for this exact order" a fact the program establishes on
+/// its own.
+pub fn decode<A: InnerAccounts + ?Sized>(
+    inner_data: &[u8],
+    inner_accounts: &A,
+    mint: &Address,
+    token_program: &Address,
+) -> Result<CarrierFacts, ProgramError> {
+    let order = parse_order(inner_data)?;
 
-impl CarrierDecoder for LifiIntents {
-    /// Parses the order and checks it against the settler's own account list.
-    ///
-    /// The order must name, as its `user`, the account the settler debits, and
-    /// its `order_context` slot must hold the PDA its own bytes derive; bytes
-    /// that contradict the account list they ship with are refused here. Which
-    /// account those slots must be for *this intent* is `policy::bind`'s call.
-    ///
-    /// Custody is the canonical ATA of `order_context` for the verified source
-    /// mint — deriving it here rather than trusting the account the caller
-    /// placed in the CPI is what makes "the funds went to this carrier's
-    /// escrow for this exact order" a fact the program establishes on its own.
-    fn decode<A: InnerAccounts + ?Sized>(
-        inner_data: &[u8],
-        inner_accounts: &A,
-        ctx: &DecodeCtx,
-    ) -> Result<CarrierFacts, ProgramError> {
-        let order = parse_order(inner_data)?;
-
-        if inner_accounts.count() != OPEN_INNER_ACCOUNTS {
-            return Err(IntentSolverError::CarrierAccountMismatch.into());
-        }
-        // This decoder understands orders for the Solana deployment of the
-        // settler only.
-        if order.origin_chain_id != SOLANA_ORIGIN_CHAIN_ID {
-            return Err(IntentSolverError::CarrierDataMismatch.into());
-        }
-
-        let slot = |index: usize| {
-            inner_accounts
-                .address_at(index)
-                .ok_or(IntentSolverError::CarrierAccountMismatch)
-        };
-        if slot(acc::USER)? != &order.user {
-            return Err(IntentSolverError::CarrierDataMismatch.into());
-        }
-        let order_context = order_context(&order.order_id)?;
-        if slot(acc::ORDER_CONTEXT)? != &order_context {
-            return Err(IntentSolverError::CarrierAccountMismatch.into());
-        }
-        let expected_custody =
-            associated_token_address(&order_context, ctx.mint, ctx.from_program)?;
-
-        Ok(CarrierFacts {
-            input_token: order.input_token,
-            input_amount: order.input_amount,
-            dest_chain_id: order.dest_chain_id,
-            recipient: order.recipient,
-            dest_token: order.dest_token,
-            output_amount: order.output_amount,
-            destination_call: false,
-            slots: Slots {
-                funds_source: acc::USER,
-                source_ata: acc::USER_TOKEN,
-                mint: Some(acc::MINT),
-                token_program: Some(acc::TOKEN_PROGRAM),
-                rent_payer: Some(acc::SPONSOR),
-                custody: acc::CUSTODY,
-            },
-            expected_custody,
-            // The settler refunds an unfilled order to its `user`. Its
-            // permissionless `refund` succeeds from `expires` on, inclusive;
-            // the earlier `refund_on_non_fill` needs an oracle attestation, so
-            // it is not the worst case.
-            refund_recipient: order.user,
-            refund_after: u64::from(order.expires),
-        })
+    if inner_accounts.count() != OPEN_INNER_ACCOUNTS {
+        return Err(IntentSolverError::CarrierAccountMismatch.into());
     }
+    // This decoder understands orders for the Solana deployment of the
+    // settler only.
+    if order.origin_chain_id != SOLANA_ORIGIN_CHAIN_ID {
+        return Err(IntentSolverError::CarrierDataMismatch.into());
+    }
+
+    let slot = |index: usize| {
+        inner_accounts
+            .address_at(index)
+            .ok_or(IntentSolverError::CarrierAccountMismatch)
+    };
+    if slot(acc::USER)? != &order.user {
+        return Err(IntentSolverError::CarrierDataMismatch.into());
+    }
+    let order_context = order_context(&order.order_id)?;
+    if slot(acc::ORDER_CONTEXT)? != &order_context {
+        return Err(IntentSolverError::CarrierAccountMismatch.into());
+    }
+    let expected_custody = associated_token_address(&order_context, mint, token_program)?;
+
+    Ok(CarrierFacts {
+        input_token: order.input_token,
+        input_amount: order.input_amount,
+        terms: order.terms,
+        output_amount: order.output_amount,
+        slots: Slots {
+            funds_source: acc::USER,
+            source_ata: acc::USER_TOKEN,
+            mint: acc::MINT,
+            token_program: acc::TOKEN_PROGRAM,
+            rent_payer: acc::SPONSOR,
+            custody: acc::CUSTODY,
+        },
+        expected_custody,
+        // The settler's permissionless `refund` succeeds from `expires` on,
+        // inclusive; the earlier `refund_on_non_fill` needs an oracle
+        // attestation, so it is not the worst case.
+        refund_after: i64::from(order.expires),
+    })
 }
 
 #[cfg(test)]
@@ -291,7 +288,7 @@ mod tests {
     /// what makes these tests evidence: if the carrier changes its layout, the
     /// recapture fails here rather than on a funded bundle.
     const FIXTURE_OPEN: &[u8] =
-        include_bytes!("../../../tests/fixtures/lifi_intents_open_sponsored.bin");
+        include_bytes!("../../tests/fixtures/lifi_intents_open_sponsored.bin");
 
     fn fixture_open() -> Vec<u8> {
         FIXTURE_OPEN.to_vec()
@@ -312,19 +309,19 @@ mod tests {
         assert_eq!(order.origin_chain_id, SOLANA_ORIGIN_CHAIN_ID);
         assert_eq!(order.input_amount, 19_950_000);
         assert_eq!(order.output_amount, 19_932_910);
-        assert_eq!(order.dest_chain_id, 8453);
+        assert_eq!(order.terms.dest_chain_id, 8453);
         assert_eq!(order.expires, 1_789_755_579);
 
         // Base USDC and the EVM recipient of the captured route.
         assert_eq!(
-            order.dest_token,
+            order.terms.dest_token,
             evm_word([
                 0x83, 0x35, 0x89, 0xfc, 0xd6, 0xed, 0xb6, 0xe0, 0x8f, 0x4c, 0x7c, 0x32, 0xd4, 0xf7,
                 0x1b, 0x54, 0xbd, 0xa0, 0x29, 0x13
             ])
         );
         assert_eq!(
-            order.recipient,
+            order.terms.recipient,
             evm_word([
                 0x55, 0x20, 0x08, 0xc0, 0xf6, 0x87, 0x0c, 0x2f, 0x77, 0xe5, 0xcc, 0x1d, 0x2e, 0xb9,
                 0xbd, 0xff, 0x03, 0xe3, 0x0e, 0xa0
@@ -452,11 +449,7 @@ mod tests {
         accounts: &[Address],
         mint: &Address,
     ) -> Result<CarrierFacts, ProgramError> {
-        let ctx = DecodeCtx {
-            mint,
-            from_program: &pinocchio_token::ID,
-        };
-        LifiIntents::decode(data, accounts, &ctx)
+        decode(data, accounts, mint, &pinocchio_token::ID)
     }
 
     #[test]
@@ -577,5 +570,45 @@ mod tests {
         }
         assert!(parse_order(&with_context(&[])).is_ok());
         assert!(parse_order(&with_context(&data[context_at + 4..])).is_ok());
+    }
+
+    /// Every field of the fact sheet is filled from the captured bytes: no zero
+    /// refund time, custody derived rather than read.
+    #[test]
+    fn the_lifi_intents_decoder_fills_every_fact() {
+        let mint = fixture_mint();
+        let token_program = pinocchio_token::ID;
+        let accounts = accounts_for(FIXTURE_OPEN, &mint, &token_program);
+        let custody = accounts[acc::CUSTODY];
+
+        let facts = decode(FIXTURE_OPEN, &accounts[..], &mint, &token_program).unwrap();
+
+        let word = |range: core::ops::Range<usize>| -> [u8; 32] {
+            FIXTURE_OPEN[range].try_into().unwrap()
+        };
+        assert_eq!(facts.input_token, mint);
+        assert_eq!(facts.input_amount, 19_950_000);
+        assert_eq!(
+            facts.terms,
+            Terms {
+                dest_chain_id: 8453,
+                recipient: word(316..348),
+                dest_token: word(252..284),
+            }
+        );
+        assert_eq!(facts.output_amount, 19_932_910);
+        assert_eq!(
+            facts.slots,
+            Slots {
+                funds_source: 1,
+                source_ata: 3,
+                mint: 7,
+                token_program: 8,
+                rent_payer: 0,
+                custody: 6,
+            }
+        );
+        assert_eq!(facts.expected_custody, custody);
+        assert_eq!(facts.refund_after, 1_789_755_579);
     }
 }
