@@ -10,7 +10,7 @@ mod helpers;
 
 use helpers::*;
 use intent_factory::errors::IntentSolverError;
-use mollusk_svm::result::{Check, InstructionResult, ProgramResult};
+use mollusk_svm::result::{Check, ProgramResult};
 use mollusk_svm::Mollusk;
 use mollusk_svm_programs_token_2022::{
     TokenAccountExtension, TransferFeeAmount, TransferHookAccount,
@@ -306,8 +306,24 @@ impl Scenario {
     }
 }
 
-fn token_amount(data: &[u8]) -> u64 {
-    u64::from_le_bytes(data[64..72].try_into().unwrap())
+/// A PDA-signed `TransferChecked` of `amount` from the vault to `to`, as a
+/// companion CPI block plus its accounts.
+fn transfer_leg(scenario: &Scenario, amount: u64, to: Pubkey) -> (Vec<u8>, Vec<AccountMeta>) {
+    let pda = scenario.pda_placeholder();
+    let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
+    let mut data = vec![12u8];
+    data.extend_from_slice(&amount.to_le_bytes());
+    data.push(DECIMALS);
+    (
+        cpi_block(5, &[(4, 0b10)], &data),
+        vec![
+            AccountMeta::new_readonly(scenario.token_program, false),
+            AccountMeta::new(pda_ata, false),
+            AccountMeta::new_readonly(scenario.mint, false),
+            AccountMeta::new(to, false),
+            AccountMeta::new_readonly(pda, false),
+        ],
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -371,15 +387,7 @@ fn execute_bridge_opens_a_lifi_intents_order() {
     let scenario = Scenario::new();
     let (mollusk, ix, accounts, pda, custody) = scenario.build();
     let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
-
-    let find = |key: &Pubkey| {
-        result
-            .resulting_accounts
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, a)| a)
-            .unwrap()
-    };
+    let find = |key: &Pubkey| account_of(&result, key);
 
     // The carrier's escrow holds the deposit.
     assert_eq!(token_amount(&find(&custody).data), AMOUNT_IN);
@@ -406,56 +414,43 @@ fn execute_bridge_opens_a_lifi_intents_order() {
     );
 }
 
-/// The production shape: LiFi's fee is taken from the source ATA before the
-/// carrier pulls the rest, so the deposit exceeds what reaches the escrow.
+/// The production shape: LiFi's fee is taken from the source ATA alongside the
+/// carrier's pull, so the deposit exceeds what reaches the escrow. In production
+/// the fee leg runs first and the carrier is block 1; the scan locates the
+/// carrier wherever it sits.
 #[test]
 fn execute_bridge_allows_a_fee_cpi_alongside_the_carrier() {
     const FEE: u64 = 50_000;
-    let mut scenario = Scenario::new();
-    scenario.input_amount = AMOUNT_IN - FEE;
-    scenario.reference_input = AMOUNT_IN - FEE;
+    for fee_first in [false, true] {
+        let mut scenario = Scenario::new();
+        scenario.input_amount = AMOUNT_IN - FEE;
+        scenario.reference_input = AMOUNT_IN - FEE;
+        let fee_ata = Pubkey::new_unique();
+        let leg = Some(transfer_leg(&scenario, FEE, fee_ata));
+        if fee_first {
+            scenario.extra_cpi_before = leg;
+        } else {
+            scenario.extra_cpi = leg;
+        }
 
-    let fee_ata = Pubkey::new_unique();
-    let pda = scenario.pda_placeholder();
-    let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
-
-    // `TransferChecked`: amount, decimals; authority is the PDA at slice index 4.
-    let mut fee_data = vec![12u8];
-    fee_data.extend_from_slice(&FEE.to_le_bytes());
-    fee_data.push(DECIMALS);
-    scenario.extra_cpi = Some((
-        cpi_block(5, &[(4, 0b10)], &fee_data),
-        vec![
-            AccountMeta::new_readonly(scenario.token_program, false),
-            AccountMeta::new(pda_ata, false),
-            AccountMeta::new_readonly(scenario.mint, false),
-            AccountMeta::new(fee_ata, false),
-            AccountMeta::new_readonly(pda, false),
-        ],
-    ));
-
-    let (mollusk, ix, mut accounts, _, custody) = scenario.build();
-    accounts.push((
-        fee_ata,
-        token_account(
-            &Pubkey::new_unique(),
-            &scenario.mint,
-            0,
-            &scenario.token_program,
-        ),
-    ));
-    let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
-
-    let find = |key: &Pubkey| {
-        result
-            .resulting_accounts
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, a)| a)
-            .unwrap()
-    };
-    assert_eq!(token_amount(&find(&custody).data), AMOUNT_IN - FEE);
-    assert_eq!(token_amount(&find(&fee_ata).data), FEE);
+        let (mollusk, ix, mut accounts, _, custody) = scenario.build();
+        accounts.push((
+            fee_ata,
+            token_account(
+                &Pubkey::new_unique(),
+                &scenario.mint,
+                0,
+                &scenario.token_program,
+            ),
+        ));
+        let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+        assert_eq!(
+            token_amount(&account_of(&result, &custody).data),
+            AMOUNT_IN - FEE,
+            "fee_first {fee_first}"
+        );
+        assert_eq!(token_amount(&account_of(&result, &fee_ata).data), FEE);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -464,60 +459,45 @@ fn execute_bridge_allows_a_fee_cpi_alongside_the_carrier() {
 
 /// The core property. The intent was minted promising delivery to one recipient;
 /// the route in front of the program delivers to another. Nothing compares the
-/// two — the address simply does not derive, so the funds are unreachable.
+/// two — the address simply does not derive, so the funds are unreachable. The
+/// same holds for every other committed field.
 #[test]
-fn a_different_recipient_derives_a_different_address() {
-    let mut scenario = Scenario::new();
-    let mut promised = OpenParams::captured(Pubkey::default(), scenario.mint, AMOUNT_IN).terms();
-    promised.recipient = evm_word([0xEE; 20]);
-    scenario.committed_terms = Some(promised);
-    scenario.expect_err(IntentSolverError::InvalidPda);
-}
-
-#[test]
-fn a_different_destination_chain_derives_a_different_address() {
-    let mut scenario = Scenario::new();
-    let mut promised = OpenParams::captured(Pubkey::default(), scenario.mint, AMOUNT_IN).terms();
-    promised.dest_chain_id = 42161;
-    scenario.committed_terms = Some(promised);
-    scenario.expect_err(IntentSolverError::InvalidPda);
-}
-
-#[test]
-fn a_different_destination_token_derives_a_different_address() {
-    let mut scenario = Scenario::new();
-    let mut promised = OpenParams::captured(Pubkey::default(), scenario.mint, AMOUNT_IN).terms();
-    promised.dest_token = evm_word([0xAB; 20]);
-    scenario.committed_terms = Some(promised);
-    scenario.expect_err(IntentSolverError::InvalidPda);
-}
-
-#[test]
-fn a_different_nonce_derives_a_different_address() {
-    let mut scenario = Scenario::new();
-    // The address commits to nonce 42; the caller presents 43.
-    scenario.wire_nonce = Some(scenario.nonce + 1);
-    scenario.expect_err(IntentSolverError::InvalidPda);
-}
-
-/// The committed output floor is a hash input: presenting a different one on the
-/// wire derives a different address. One below, so the order's own promise still
-/// clears the wire floor and the failure is the derivation, not the policy.
-#[test]
-fn a_different_min_out_rate_derives_a_different_address() {
-    let mut scenario = Scenario::new();
-    scenario.wire_min_out_rate = Some(scenario.rates().1 - 1);
-    scenario.expect_err(IntentSolverError::InvalidPda);
-}
-
-#[test]
-fn flipping_the_perpetual_flag_derives_a_different_address() {
-    let mut scenario = Scenario::new();
-    // The address commits to a nonced intent; the caller presents it as
-    // perpetual, which hashes no nonce at all.
-    scenario.wire_flags = Some(1);
-    scenario.wire_nonce = Some(0);
-    scenario.expect_err(IntentSolverError::InvalidPda);
+fn a_tampered_commitment_derives_a_different_address() {
+    fn promise(s: &mut Scenario, tweak: fn(&mut intent_factory::bridge::commitment::Terms)) {
+        let mut promised = OpenParams::captured(Pubkey::default(), s.mint, AMOUNT_IN).terms();
+        tweak(&mut promised);
+        s.committed_terms = Some(promised);
+    }
+    type Tamper = (&'static str, fn(&mut Scenario));
+    let cases: [Tamper; 6] = [
+        ("recipient", |s| {
+            promise(s, |t| t.recipient = evm_word([0xEE; 20]))
+        }),
+        ("destination chain", |s| {
+            promise(s, |t| t.dest_chain_id = 42161)
+        }),
+        ("destination token", |s| {
+            promise(s, |t| t.dest_token = evm_word([0xAB; 20]))
+        }),
+        // The address commits to nonce 42; the caller presents 43.
+        ("nonce", |s| s.wire_nonce = Some(s.nonce + 1)),
+        // One below, so the order's own promise still clears the wire floor and
+        // the failure is the derivation, not the policy.
+        ("min-out rate", |s| {
+            s.wire_min_out_rate = Some(s.rates().1 - 1)
+        }),
+        // A nonced intent presented as perpetual, which hashes no nonce at all.
+        ("perpetual flag", |s| {
+            s.wire_flags = Some(1);
+            s.wire_nonce = Some(0);
+        }),
+    ];
+    for (name, tamper) in cases {
+        eprintln!("tamper: {name}");
+        let mut s = Scenario::new();
+        tamper(&mut s);
+        s.expect_err(IntentSolverError::InvalidPda);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -577,13 +557,7 @@ fn accepts_an_order_that_over_delivers() {
     }));
     let (mollusk, ix, accounts, _, custody) = scenario.build();
     let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
-    let escrow = result
-        .resulting_accounts
-        .iter()
-        .find(|(key, _)| *key == custody)
-        .map(|(_, account)| account)
-        .expect("custody account");
-    assert_eq!(token_amount(&escrow.data), AMOUNT_IN);
+    assert_eq!(token_amount(&account_of(&result, &custody).data), AMOUNT_IN);
 }
 
 /// A committed output rate of zero is "no floor", exactly like a zero input
@@ -682,7 +656,7 @@ fn opens_an_order_whose_refund_opens_at_the_horizon() {
         CAPTURED_REFUND_AFTER - intent_factory::bridge::lifi_intents::MAX_REFUND_HORIZON;
     let (mollusk, ix, accounts, _, custody) = scenario.build();
     let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
-    assert_eq!(token_amount(&account_in(&result, &custody).data), AMOUNT_IN);
+    assert_eq!(token_amount(&account_of(&result, &custody).data), AMOUNT_IN);
 }
 
 /// An order that would hold the deposit until 2106 is refused, though the
@@ -742,10 +716,10 @@ fn the_carriers_refund_opens_at_refund_after() {
     mollusk.sysvars.clock.unix_timestamp = CAPTURED_REFUND_AFTER;
     let refunded = mollusk.process_and_validate_instruction(&refund, &state, &[Check::success()]);
     assert_eq!(
-        token_amount(&account_in(&refunded, &pda_ata).data),
+        token_amount(&account_of(&refunded, &pda_ata).data),
         AMOUNT_IN
     );
-    assert_eq!(account_in(&refunded, &custody).lamports, 0);
+    assert_eq!(account_of(&refunded, &custody).lamports, 0);
 }
 
 #[test]
@@ -785,8 +759,6 @@ fn refuses_trailing_bytes_in_the_carrier_payload() {
 fn refuses_a_sponsor_that_is_not_the_executor() {
     let mut scenario = Scenario::new();
     let stranger = Pubkey::new_unique();
-    let (mollusk, _, accounts, pda, _) = scenario.build();
-    let _ = (mollusk, accounts, pda);
 
     // Rebuild with the sponsor slot pointed at a third party: the executor's
     // rent would be paid by — and refunded to — someone else.
@@ -1036,38 +1008,6 @@ fn larger_deposit() -> Scenario {
     scenario
 }
 
-/// Appends LiFi's fee `TransferChecked` as a companion CPI so the vault drains
-/// exactly; returns the fee ATA the caller must add to the account set.
-fn add_fee_leg(scenario: &mut Scenario, fee: u64) -> Pubkey {
-    let fee_ata = Pubkey::new_unique();
-    let pda = scenario.pda_placeholder();
-    let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
-    // `TransferChecked`: amount, decimals; authority is the PDA at slice index 4.
-    let mut fee_data = vec![12u8];
-    fee_data.extend_from_slice(&fee.to_le_bytes());
-    fee_data.push(DECIMALS);
-    scenario.extra_cpi = Some((
-        cpi_block(5, &[(4, 0b10)], &fee_data),
-        vec![
-            AccountMeta::new_readonly(scenario.token_program, false),
-            AccountMeta::new(pda_ata, false),
-            AccountMeta::new_readonly(scenario.mint, false),
-            AccountMeta::new(fee_ata, false),
-            AccountMeta::new_readonly(pda, false),
-        ],
-    ));
-    fee_ata
-}
-
-fn account_in<'a>(result: &'a InstructionResult, key: &Pubkey) -> &'a Account {
-    result
-        .resulting_accounts
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, a)| a)
-        .expect("account in result")
-}
-
 /// The surplus-extraction attack: the vault holds more than the reference, the
 /// carrier pulls only the reference-level amount, and the rest would leave as
 /// "fees". The committed share refuses it before any CPI runs.
@@ -1097,7 +1037,8 @@ fn a_larger_deposit_executes_with_a_proportional_pull() {
     scenario.order_tweak = Some(Box::new(|params| {
         params.outputs[0].amount = helpers::be_u256_u128(PROPORTIONAL_OUTPUT);
     }));
-    let fee_ata = add_fee_leg(&mut scenario, FEE);
+    let fee_ata = Pubkey::new_unique();
+    scenario.extra_cpi = Some(transfer_leg(&scenario, FEE, fee_ata));
 
     let (mollusk, ix, mut accounts, _, custody) = scenario.build();
     accounts.push((
@@ -1111,10 +1052,10 @@ fn a_larger_deposit_executes_with_a_proportional_pull() {
     ));
     let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
     assert_eq!(
-        token_amount(&account_in(&result, &custody).data),
+        token_amount(&account_of(&result, &custody).data),
         PROPORTIONAL_PULL
     );
-    assert_eq!(token_amount(&account_in(&result, &fee_ata).data), FEE);
+    assert_eq!(token_amount(&account_of(&result, &fee_ata).data), FEE);
 }
 
 /// The second leg scales too: for the proportional pull, one unit under the
@@ -1185,19 +1126,6 @@ fn refuses_a_context_that_is_not_the_exclusive_filler_shape() {
 // Header, signer and framing
 // ---------------------------------------------------------------------------
 
-fn assert_refused(
-    mollusk: &Mollusk,
-    ix: &Instruction,
-    accounts: &[(Pubkey, Account)],
-    error: IntentSolverError,
-) {
-    mollusk.process_and_validate_instruction(
-        ix,
-        accounts,
-        &[Check::err(ProgramError::Custom(error as u32))],
-    );
-}
-
 /// The executor is the one signer `execute_bridge` requires.
 #[test]
 fn refuses_an_executor_that_did_not_sign() {
@@ -1217,16 +1145,7 @@ fn refuses_an_executor_that_did_not_sign() {
 #[test]
 fn refuses_every_short_account_list() {
     let (mollusk, ix, accounts, _, _) = Scenario::new().build();
-    for n in 0..ix.accounts.len() {
-        let mut short = ix.clone();
-        short.accounts.truncate(n);
-        assert_refused(
-            &mollusk,
-            &short,
-            &accounts,
-            IntentSolverError::NotEnoughAccounts,
-        );
-    }
+    assert_every_short_account_list_refused(&mollusk, &ix, &accounts);
 }
 
 /// Every truncation of the instruction data is refused as short data: each read
@@ -1234,16 +1153,7 @@ fn refuses_every_short_account_list() {
 #[test]
 fn refuses_every_truncation() {
     let (mollusk, ix, accounts, _, _) = Scenario::new().build();
-    for width in 1..ix.data.len() {
-        let mut short = ix.clone();
-        short.data.truncate(width);
-        assert_refused(
-            &mollusk,
-            &short,
-            &accounts,
-            IntentSolverError::InsufficientData,
-        );
-    }
+    assert_every_truncation_refused(&mollusk, &ix, &accounts);
 }
 
 /// `cpi_count` must be in `1..=16`, as in `execute`. It sits after the variant
@@ -1285,26 +1195,6 @@ fn refuses_an_override_outside_its_block() {
 // ---------------------------------------------------------------------------
 // Custody check: what the CPIs actually did
 // ---------------------------------------------------------------------------
-
-/// A PDA-signed `TransferChecked` of `amount` from the vault to `to`, as a
-/// companion CPI block plus its accounts.
-fn transfer_leg(scenario: &Scenario, amount: u64, to: Pubkey) -> (Vec<u8>, Vec<AccountMeta>) {
-    let pda = scenario.pda_placeholder();
-    let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
-    let mut data = vec![12u8];
-    data.extend_from_slice(&amount.to_le_bytes());
-    data.push(DECIMALS);
-    (
-        cpi_block(5, &[(4, 0b10)], &data),
-        vec![
-            AccountMeta::new_readonly(scenario.token_program, false),
-            AccountMeta::new(pda_ata, false),
-            AccountMeta::new_readonly(scenario.mint, false),
-            AccountMeta::new(to, false),
-            AccountMeta::new_readonly(pda, false),
-        ],
-    )
-}
 
 /// The order clears the input floor but pulls less than the vault holds, and no
 /// fee leg takes the rest: the vault must be empty after the CPIs.
@@ -1497,36 +1387,7 @@ fn a_perpetual_intent_executes() {
     scenario.nonce = 0;
     let (mollusk, ix, accounts, _, custody) = scenario.build();
     let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
-    assert_eq!(token_amount(&account_in(&result, &custody).data), AMOUNT_IN);
-}
-
-/// The production order: LiFi's fee leg runs first and the carrier second, so
-/// the carrier is block 1. The scan locates it wherever it sits.
-#[test]
-fn executes_with_the_fee_leg_ahead_of_the_carrier() {
-    const FEE: u64 = 50_000;
-    let mut scenario = Scenario::new();
-    scenario.input_amount = AMOUNT_IN - FEE;
-    scenario.reference_input = AMOUNT_IN - FEE;
-    let fee_ata = Pubkey::new_unique();
-    scenario.extra_cpi_before = Some(transfer_leg(&scenario, FEE, fee_ata));
-
-    let (mollusk, ix, mut accounts, _, custody) = scenario.build();
-    accounts.push((
-        fee_ata,
-        token_account(
-            &Pubkey::new_unique(),
-            &scenario.mint,
-            0,
-            &scenario.token_program,
-        ),
-    ));
-    let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
-    assert_eq!(
-        token_amount(&account_in(&result, &custody).data),
-        AMOUNT_IN - FEE
-    );
-    assert_eq!(token_amount(&account_in(&result, &fee_ata).data), FEE);
+    assert_eq!(token_amount(&account_of(&result, &custody).data), AMOUNT_IN);
 }
 
 /// The README's second recovery case. After `execute_bridge` has closed the
@@ -1578,10 +1439,10 @@ fn a_carrier_refund_after_execution_is_recoverable() {
     );
     let result = mollusk.process_and_validate_instruction(&recover, &refunded, &[Check::success()]);
     assert_eq!(
-        token_amount(&account_in(&result, &funder_ata).data),
+        token_amount(&account_of(&result, &funder_ata).data),
         AMOUNT_IN
     );
-    let source = account_in(&result, &pda_ata);
+    let source = account_of(&result, &pda_ata);
     assert_eq!(source.lamports, 0);
     assert!(source.data.is_empty());
 }
@@ -1596,9 +1457,9 @@ fn executes_a_token_2022_source() {
     let scenario = Scenario::token_2022();
     let (mollusk, ix, accounts, pda, custody) = scenario.build();
     let result = mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
-    assert_eq!(token_amount(&account_in(&result, &custody).data), AMOUNT_IN);
+    assert_eq!(token_amount(&account_of(&result, &custody).data), AMOUNT_IN);
     let pda_ata = derive_associated_token_address(&pda, &scenario.mint, &scenario.token_program);
-    let source = account_in(&result, &pda_ata);
+    let source = account_of(&result, &pda_ata);
     assert_eq!(source.lamports, 0);
     assert!(source.data.is_empty());
 }

@@ -863,3 +863,74 @@ pub fn token_2022_mint_withheld(data: &[u8]) -> u64 {
             .withheld_amount,
     )
 }
+
+/// The amount of an SPL token account (bytes 64..72 of its data).
+pub fn token_amount(data: &[u8]) -> u64 {
+    u64::from_le_bytes(data[64..72].try_into().unwrap())
+}
+
+/// `key`'s account after the instruction ran.
+pub fn account_of<'a>(
+    result: &'a mollusk_svm::result::InstructionResult,
+    key: &Pubkey,
+) -> &'a Account {
+    result
+        .resulting_accounts
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, a)| a)
+        .expect("account in result")
+}
+
+/// Runs `ix` and expects it to fail with `error`.
+pub fn assert_refused(
+    mollusk: &Mollusk,
+    ix: &Instruction,
+    accounts: &[(Pubkey, Account)],
+    error: intent_factory::errors::IntentSolverError,
+) {
+    mollusk.process_and_validate_instruction(
+        ix,
+        accounts,
+        &[mollusk_svm::result::Check::err(
+            solana_program_error::ProgramError::Custom(error as u32),
+        )],
+    );
+}
+
+/// Every prefix of `ix`'s account list is refused with `NotEnoughAccounts`.
+pub fn assert_every_short_account_list_refused(
+    mollusk: &Mollusk,
+    ix: &Instruction,
+    accounts: &[(Pubkey, Account)],
+) {
+    for n in 0..ix.accounts.len() {
+        let mut short = ix.clone();
+        short.accounts.truncate(n);
+        assert_refused(
+            mollusk,
+            &short,
+            accounts,
+            intent_factory::errors::IntentSolverError::NotEnoughAccounts,
+        );
+    }
+}
+
+/// Every truncation of `ix`'s data past the variant byte is refused with
+/// `InsufficientData`.
+pub fn assert_every_truncation_refused(
+    mollusk: &Mollusk,
+    ix: &Instruction,
+    accounts: &[(Pubkey, Account)],
+) {
+    for width in 1..ix.data.len() {
+        let mut short = ix.clone();
+        short.data.truncate(width);
+        assert_refused(
+            mollusk,
+            &short,
+            accounts,
+            intent_factory::errors::IntentSolverError::InsufficientData,
+        );
+    }
+}
