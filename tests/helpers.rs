@@ -245,11 +245,11 @@ pub fn build_execute_instruction(
 // ============================================================================
 
 use intent_factory::bridge::commitment::{commit_v2, Terms};
-use intent_factory::bridge::ratio::RATE_SCALE;
-use intent_factory::bridge::carriers::lifi_intents::{
+use intent_factory::bridge::lifi_intents::{
     OPEN_DISCRIMINATOR, ORDER_CONTEXT_SEED, PROGRAM_ID as LIFI_INTENTS_PROGRAM_ID,
     SOLANA_ORIGIN_CHAIN_ID,
 };
+use intent_factory::bridge::ratio::RATE_SCALE;
 
 /// The lifiIntents `InputSettlerEscrow`, as a `Pubkey` for the harness.
 pub const LIFI_INTENTS_ID: Pubkey = Pubkey::new_from_array([
@@ -278,7 +278,7 @@ pub fn settler_keyed_account() -> (Pubkey, Account) {
     assert_eq!(
         LIFI_INTENTS_ID.to_bytes(),
         *LIFI_INTENTS_PROGRAM_ID.as_array(),
-        "harness settler id drifted from the program's registry entry",
+        "harness settler id drifted from the program's lifi_intents::PROGRAM_ID",
     );
     (
         LIFI_INTENTS_ID,
@@ -862,4 +862,75 @@ pub fn token_2022_mint_withheld(data: &[u8]) -> u64 {
             .unwrap()
             .withheld_amount,
     )
+}
+
+/// The amount of an SPL token account (bytes 64..72 of its data).
+pub fn token_amount(data: &[u8]) -> u64 {
+    u64::from_le_bytes(data[64..72].try_into().unwrap())
+}
+
+/// `key`'s account after the instruction ran.
+pub fn account_of<'a>(
+    result: &'a mollusk_svm::result::InstructionResult,
+    key: &Pubkey,
+) -> &'a Account {
+    result
+        .resulting_accounts
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, a)| a)
+        .expect("account in result")
+}
+
+/// Runs `ix` and expects it to fail with `error`.
+pub fn assert_refused(
+    mollusk: &Mollusk,
+    ix: &Instruction,
+    accounts: &[(Pubkey, Account)],
+    error: intent_factory::errors::IntentSolverError,
+) {
+    mollusk.process_and_validate_instruction(
+        ix,
+        accounts,
+        &[mollusk_svm::result::Check::err(
+            solana_program_error::ProgramError::Custom(error as u32),
+        )],
+    );
+}
+
+/// Every prefix of `ix`'s account list is refused with `NotEnoughAccounts`.
+pub fn assert_every_short_account_list_refused(
+    mollusk: &Mollusk,
+    ix: &Instruction,
+    accounts: &[(Pubkey, Account)],
+) {
+    for n in 0..ix.accounts.len() {
+        let mut short = ix.clone();
+        short.accounts.truncate(n);
+        assert_refused(
+            mollusk,
+            &short,
+            accounts,
+            intent_factory::errors::IntentSolverError::NotEnoughAccounts,
+        );
+    }
+}
+
+/// Every truncation of `ix`'s data past the variant byte is refused with
+/// `InsufficientData`.
+pub fn assert_every_truncation_refused(
+    mollusk: &Mollusk,
+    ix: &Instruction,
+    accounts: &[(Pubkey, Account)],
+) {
+    for width in 1..ix.data.len() {
+        let mut short = ix.clone();
+        short.data.truncate(width);
+        assert_refused(
+            mollusk,
+            &short,
+            accounts,
+            intent_factory::errors::IntentSolverError::InsufficientData,
+        );
+    }
 }

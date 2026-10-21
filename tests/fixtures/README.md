@@ -29,7 +29,7 @@ scripts/dump-settler.sh
 ```
 
 The script refuses to overwrite silently: a changed hash means the carrier shipped a new build, and
-the arm in `src/bridge/carriers/lifi_intents.rs` must be re-verified against it (offsets, account order,
+`src/bridge/lifi_intents.rs` must be re-verified against it (offsets, account order,
 `open` discriminator) before the fixture is updated.
 
 ## `lifi_intents_open_sponsored.bin`
@@ -39,7 +39,7 @@ USDC on Base, `fromAddress` an off-curve intent PDA, `svmSponsor` the executor. 
 byte-identical in shape to the mainnet `open` at slot 447542629
 (`5SB7LgJGifpAyAZBwhVwTAnbbSCnWTYNBFLHDvhxKvBVZKw8at4fHSkcc6bfgxF97Wew6rsKjePXobBTYSSHSYZh`).
 
-Used two ways: `src/bridge/carriers/lifi_intents.rs` decodes it directly in unit tests, and
+Used two ways: `src/bridge/lifi_intents.rs` decodes it directly in unit tests, and
 `helpers::OpenParams::captured` rebuilds orders from its oracle, settler and exclusive-solver
 context so the integration tests present the settler the shape it sees in production.
 
@@ -63,8 +63,3 @@ UPDATE_VECTORS=1 SBF_OUT_DIR=target/deploy cargo test --test v2_vectors
 ```
 
 then copy the file across; the SDK spec fails until it follows.
-
-Schema `intent-factory-solana/v2-wire-vectors/2` (2026-09-23, EXBE-615 stage 2): the header carries
-no `amountIn` and the variant-3 data has no `hint_mask` byte, because neither is on the wire or in
-the preimage any more (34-byte prefix, 137-byte refund payload, 189-byte preimage). Every `pda` and
-`dataHex` changed with that layout.

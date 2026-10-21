@@ -3,7 +3,7 @@
 //! `execute` parses each CPI block and invokes it in the same pass. A bridge
 //! execution cannot: it must find the carrier's instruction *before* anything is
 //! invoked, because the carrier's bytes are what the deposit address is derived
-//! from. So the section is walked once into fixed-size descriptors
+//! from. So the section is walked once into slice descriptors
 //! (`scan_framing`), bound to the account array (`bind_accounts`), and only then
 //! replayed through `invoke_all`.
 //!
@@ -25,49 +25,30 @@ use pinocchio::{
     AccountView, Address, ProgramResult,
 };
 
-use crate::bridge::is_registered_carrier;
-use crate::bridge::reader::read_u8;
+use crate::bridge::lifi_intents;
+use crate::bridge::reader::take;
 use crate::constants::{
     FLAG_INNER_SIGNER, FLAG_INNER_WRITABLE, MAX_ACC_PER_CPI, MAX_CPI_NB, MAX_OVERRIDE_PER_CPI,
 };
 use crate::errors::IntentSolverError;
 use crate::helpers::{is_cpi_program_denied, read_u16_le};
 
-/// Where one CPI block's pieces live, so the section is walked exactly once.
-///
-/// Override pairs are referenced by offset rather than stored: 16 blocks × 32
-/// pairs would be 1 KiB of stack for data that is cheap to re-read.
-/// `scan_framing` validates every pair; `invoke_all` re-reads them through
-/// `read_overrides`.
+/// One CPI block's pieces, as slices of the instruction data and the account
+/// array, so the section is walked exactly once.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct CpiBlock {
+pub struct CpiBlock<'a> {
     pub acc_count: u8,
-    pub override_count: u8,
-    /// Offset of the first `(pos, flags)` pair in the instruction data.
-    pub overrides_at: usize,
-    pub data_start: usize,
-    pub data_end: usize,
-    /// Index of this block's callee in the account array; set by `bind_accounts`.
-    pub acc_start: usize,
+    /// `(pos, flags)` pairs, 2 bytes each.
+    pub overrides: &'a [u8],
+    pub data: &'a [u8],
+    /// The callee followed by its inner accounts; set by `bind_accounts`.
+    pub accounts: &'a [AccountView],
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Framing {
-    pub blocks: [CpiBlock; MAX_CPI_NB as usize],
+pub struct Framing<'a> {
+    pub blocks: [CpiBlock<'a>; MAX_CPI_NB as usize],
     pub count: u8,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Scan {
-    pub framing: Framing,
-    /// Index of the block whose callee is the registered carrier.
-    pub carrier: u8,
-}
-
-impl Scan {
-    pub fn carrier_block(&self) -> &CpiBlock {
-        &self.framing.blocks[self.carrier as usize]
-    }
 }
 
 /// Walks the CPI section without touching accounts.
@@ -82,7 +63,11 @@ impl Scan {
 // in `execute.rs` — a reviewer diffing the two parsers should see no difference
 // at all. The same lint fires on `execute.rs` and `parser_mirror.rs`.
 #[allow(clippy::manual_range_contains)]
-pub fn scan_framing(rest: &[u8], cursor: usize, cpi_count: u8) -> Result<Framing, ProgramError> {
+pub fn scan_framing(
+    rest: &[u8],
+    cursor: usize,
+    cpi_count: u8,
+) -> Result<Framing<'_>, ProgramError> {
     let mut framing = Framing {
         blocks: [CpiBlock::default(); MAX_CPI_NB as usize],
         count: cpi_count,
@@ -90,42 +75,41 @@ pub fn scan_framing(rest: &[u8], cursor: usize, cpi_count: u8) -> Result<Framing
     let mut cursor = cursor;
 
     for i in 0..cpi_count as usize {
-        let acc_count = read_u8(rest, &mut cursor)?;
+        let acc_count = take::<1>(rest, &mut cursor)?[0];
         if acc_count < 1 || acc_count > MAX_ACC_PER_CPI {
             return Err(IntentSolverError::InvalidCpiAccountSpec.into());
         }
 
-        let override_count = read_u8(rest, &mut cursor)?;
+        let override_count = take::<1>(rest, &mut cursor)?[0];
         if override_count > MAX_OVERRIDE_PER_CPI {
             return Err(IntentSolverError::InvalidCpiAccountSpec.into());
         }
 
         let overrides_at = cursor;
         for _ in 0..override_count {
-            let pos = read_u8(rest, &mut cursor)?;
-            let _flags = read_u8(rest, &mut cursor)?;
+            let pos = take::<1>(rest, &mut cursor)?[0];
+            let _flags = take::<1>(rest, &mut cursor)?[0];
             if pos >= acc_count {
                 return Err(IntentSolverError::InvalidCpiAccountSpec.into());
             }
         }
+        // The reads above prove these bounds.
+        let overrides = &rest[overrides_at..cursor];
 
         let inner_data_len = read_u16_le(rest, &mut cursor)? as usize;
-        let data_start = cursor;
         let data_end = cursor
             .checked_add(inner_data_len)
             .ok_or(IntentSolverError::InsufficientData)?;
-        // Prove the body is present now; both passes then slice it infallibly.
-        rest.get(data_start..data_end)
+        let data = rest
+            .get(cursor..data_end)
             .ok_or(IntentSolverError::InsufficientData)?;
         cursor = data_end;
 
         framing.blocks[i] = CpiBlock {
             acc_count,
-            override_count,
-            overrides_at,
-            data_start,
-            data_end,
-            acc_start: 0,
+            overrides,
+            data,
+            accounts: &[],
         };
     }
 
@@ -138,28 +122,27 @@ pub fn scan_framing(rest: &[u8], cursor: usize, cpi_count: u8) -> Result<Framing
     Ok(framing)
 }
 
-/// Assigns each block its slice of the account array and locates the carrier.
+/// Assigns each block its slice of `cpi_accounts` and returns the index of the
+/// carrier block.
 ///
 /// The callee checks (`CpiToSelfNotAllowed`, `CpiProgramDenied`) are `execute`'s,
 /// hoisted ahead of every invocation. Exactly one carrier CPI is required: zero
 /// means nothing binds the commitment, and two would leave the program asserting
 /// one route's terms while a second moved value on its own.
-pub fn bind_accounts(
-    framing: Framing,
-    accounts: &[AccountView],
-    first_cpi_account: usize,
+pub fn bind_accounts<'a>(
+    framing: &mut Framing<'a>,
+    cpi_accounts: &'a [AccountView],
     program_id: &Address,
-) -> Result<Scan, ProgramError> {
-    let mut framing = framing;
-    let mut idx = first_cpi_account;
-    let mut carrier: Option<u8> = None;
+) -> Result<usize, ProgramError> {
+    let mut idx = 0usize;
+    let mut carrier: Option<usize> = None;
 
     for i in 0..framing.count as usize {
         let acc_count = framing.blocks[i].acc_count as usize;
-        let cpi_slice = accounts
+        let cpi_slice = cpi_accounts
             .get(idx..idx + acc_count)
             .ok_or(IntentSolverError::NotEnoughAccounts)?;
-        framing.blocks[i].acc_start = idx;
+        framing.blocks[i].accounts = cpi_slice;
         idx += acc_count;
 
         let program_id_inner = cpi_slice[0].address();
@@ -170,35 +153,15 @@ pub fn bind_accounts(
             return Err(IntentSolverError::CpiProgramDenied.into());
         }
 
-        if is_registered_carrier(program_id_inner) {
+        if program_id_inner == &lifi_intents::PROGRAM_ID {
             if carrier.is_some() {
                 return Err(IntentSolverError::MultipleCarrierCpis.into());
             }
-            carrier = Some(i as u8);
+            carrier = Some(i);
         }
     }
 
-    let carrier = carrier.ok_or(IntentSolverError::NoCarrierCpi)?;
-    Ok(Scan { framing, carrier })
-}
-
-/// Re-reads one block's `(pos, flags)` pairs for the invoke pass. `scan_framing`
-/// already refused any position outside the block, so the pairs are returned as
-/// written.
-pub fn read_overrides(
-    rest: &[u8],
-    block: &CpiBlock,
-) -> Result<[(u8, u8); MAX_OVERRIDE_PER_CPI as usize], ProgramError> {
-    let mut pairs = [(0u8, 0u8); MAX_OVERRIDE_PER_CPI as usize];
-    let mut cursor = block.overrides_at;
-
-    for pair in pairs.iter_mut().take(block.override_count as usize) {
-        let pos = read_u8(rest, &mut cursor)?;
-        let flags = read_u8(rest, &mut cursor)?;
-        *pair = (pos, flags);
-    }
-
-    Ok(pairs)
+    carrier.ok_or_else(|| IntentSolverError::NoCarrierCpi.into())
 }
 
 /// Invokes every block in order, signed by the intent PDA.
@@ -206,22 +169,20 @@ pub fn read_overrides(
 /// A copy of `execute.rs`'s invocation body, driven by descriptors instead of a
 /// live cursor.
 pub fn invoke_all(
-    rest: &[u8],
-    scan: &Scan,
-    accounts: &[AccountView],
+    framing: &Framing,
     pda: &Address,
     executor: &Address,
     pda_signers: &[Signer],
 ) -> ProgramResult {
-    for i in 0..scan.framing.count as usize {
-        let block = &scan.framing.blocks[i];
-        let override_pairs = read_overrides(rest, block)?;
+    for block in &framing.blocks[..framing.count as usize] {
+        let mut pairs = [(0u8, 0u8); MAX_OVERRIDE_PER_CPI as usize];
+        for (pair, bytes) in pairs.iter_mut().zip(block.overrides.chunks_exact(2)) {
+            *pair = (bytes[0], bytes[1]);
+        }
 
-        let cpi_slice = accounts
-            .get(block.acc_start..block.acc_start + block.acc_count as usize)
-            .ok_or(IntentSolverError::NotEnoughAccounts)?;
-        let program_id_inner = cpi_slice[0].address();
-        let inner_accounts = &cpi_slice[1..];
+        // `scan_framing` proved `acc_count >= 1`, and `bind_accounts` set the slice.
+        let program_id_inner = block.accounts[0].address();
+        let inner_accounts = &block.accounts[1..];
 
         let mut cpi_metas = Vec::with_capacity(inner_accounts.len());
         for (j, account) in inner_accounts.iter().enumerate() {
@@ -229,8 +190,8 @@ pub fn invoke_all(
             cpi_metas.push(inner_account_meta(
                 account,
                 slice_idx,
-                &override_pairs,
-                block.override_count as usize,
+                &pairs,
+                block.overrides.len() / 2,
                 pda,
                 executor,
             )?);
@@ -239,9 +200,7 @@ pub fn invoke_all(
         let inner_ix = InstructionView {
             program_id: program_id_inner,
             accounts: &cpi_metas,
-            data: rest
-                .get(block.data_start..block.data_end)
-                .ok_or(IntentSolverError::InsufficientData)?,
+            data: block.data,
         };
         invoke_signed_with_slice(&inner_ix, inner_accounts, pda_signers)?;
     }
@@ -344,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn scans_blocks_and_records_their_offsets() {
+    fn scans_blocks_into_slices() {
         let mut rest = Vec::new();
         rest.extend_from_slice(&block(4, &[(1, 0b11)], &[1, 2, 3]));
         rest.extend_from_slice(&block(12, &[(1, 0b11), (2, 0b10)], &[9; 40]));
@@ -352,21 +311,11 @@ mod tests {
         let framing = scan_framing(&rest, 0, 2).unwrap();
         assert_eq!(framing.count, 2);
         assert_eq!(framing.blocks[0].acc_count, 4);
-        assert_eq!(framing.blocks[0].override_count, 1);
-        assert_eq!(
-            &rest[framing.blocks[0].data_start..framing.blocks[0].data_end],
-            &[1, 2, 3]
-        );
+        assert_eq!(framing.blocks[0].overrides, [1, 0b11]);
+        assert_eq!(framing.blocks[0].data, [1, 2, 3]);
         assert_eq!(framing.blocks[1].acc_count, 12);
-        assert_eq!(framing.blocks[1].override_count, 2);
-        assert_eq!(
-            framing.blocks[1].data_end - framing.blocks[1].data_start,
-            40
-        );
-
-        let pairs = read_overrides(&rest, &framing.blocks[1]).unwrap();
-        assert_eq!(pairs[0], (1, 0b11));
-        assert_eq!(pairs[1], (2, 0b10));
+        assert_eq!(framing.blocks[1].overrides, [1, 0b11, 2, 0b10]);
+        assert_eq!(framing.blocks[1].data, [9; 40]);
     }
 
     #[test]

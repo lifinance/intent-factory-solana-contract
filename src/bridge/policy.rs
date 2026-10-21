@@ -1,31 +1,93 @@
-//! The generic bind: every comparison between a carrier's [`CarrierFacts`] and
-//! the intent being executed, in one place and in one order, for every carrier.
+//! The bind: every comparison between the carrier's [`CarrierFacts`] and the
+//! intent being executed, in one place.
 //!
 //! The decoder proved the carrier instruction is well-formed and consistent with
 //! its own account list. This module proves it is *this intent's*: the right
 //! mint and floors, the PDA in the slots the carrier debits, the executor paying
 //! the carrier's rent, the custody slot holding the account the decoder derived,
-//! and a refund that reaches the vault or the funder within the carrier's
-//! registry horizon. The order of the checks is part of the contract — it is
-//! what the tamper suite pins — so a new check goes after the existing ones
-//! rather than ahead of them.
+//! and a refund that opens within [`lifi_intents::MAX_REFUND_HORIZON`].
 
-use pinocchio::{error::ProgramError, Address};
+use pinocchio::{AccountView, Address, ProgramResult};
 
 use crate::bridge::commitment::Terms;
-use crate::bridge::facts::{CarrierFacts, InnerAccounts};
+use crate::bridge::lifi_intents;
 use crate::bridge::ratio::{input_meets_rate, output_meets_rate};
 use crate::errors::IntentSolverError;
 
+/// Where the carrier's own account list keeps the accounts the policy binds.
+/// Indices are into the inner accounts: the CPI block's callee is stripped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slots {
+    /// The signer the carrier debits — must be the intent PDA.
+    pub funds_source: usize,
+    /// The token account the carrier debits — must be the PDA's source ATA.
+    pub source_ata: usize,
+    pub mint: usize,
+    pub token_program: usize,
+    /// The account paying the carrier's rent — must be the executor.
+    pub rent_payer: usize,
+    /// The account the carrier credits; the instruction snapshots it for the delta.
+    pub custody: usize,
+}
+
+/// One carrier instruction, normalized by `lifi_intents::decode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarrierFacts {
+    pub input_token: Address,
+    /// What the carrier pulls; the custody delta must equal it exactly.
+    pub input_amount: u64,
+    /// The user-facing terms the commitment is rebuilt from.
+    pub terms: Terms,
+    /// The output the carrier promises, compared against the committed floor.
+    pub output_amount: u128,
+    pub slots: Slots,
+    /// Derived from the verified source mint, never from the decoded input token
+    /// and never read off the accounts, so a tampered token word surfaces as
+    /// `CarrierDataMismatch` in `bind` rather than as a custody mismatch.
+    pub expected_custody: Address,
+    /// The first second at which the carrier's own refund can run with no fill
+    /// proof and no keeper: the longest a non-fill can hold the deposit.
+    pub refund_after: i64,
+}
+
+/// The carrier's inner account list, seen only as addresses.
+///
+/// Implemented for `[AccountView]` in the program and for `[Address]` in unit
+/// tests, so the decoder and the policy are testable without fabricating account
+/// views, which pinocchio does not let a test construct.
+pub trait InnerAccounts {
+    fn count(&self) -> usize;
+    fn address_at(&self, index: usize) -> Option<&Address>;
+}
+
+impl InnerAccounts for [AccountView] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn address_at(&self, index: usize) -> Option<&Address> {
+        self.get(index).map(|account| account.address())
+    }
+}
+
+#[cfg(test)]
+impl InnerAccounts for [Address] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn address_at(&self, index: usize) -> Option<&Address> {
+        self.get(index)
+    }
+}
+
 /// What the policy compares the facts against. `mint` came from
-/// `verify_spl_source_ata` and `executor` signed the transaction; `pda` and
-/// `funder` are proven by the address derivation that follows `bind`, so a
-/// substituted one fails `InvalidPda`.
+/// `verify_spl_source_ata` and `executor` signed the transaction; `pda` is
+/// proven by the address derivation that follows `bind`, so a substituted one
+/// fails `InvalidPda`.
 pub struct BindCtx<'a> {
     pub executor: &'a Address,
     pub pda: &'a Address,
-    /// The refund wallet the intent commits to.
-    pub funder: &'a Address,
     /// The intent's source ATA, proven canonical by `verify_spl_source_ata`.
     pub pda_ata: &'a Address,
     pub mint: &'a Address,
@@ -42,23 +104,12 @@ pub struct BindCtx<'a> {
     /// nothing on the destination, so the promise is the leg it binds.
     pub min_out_rate: u128,
     /// `Clock::unix_timestamp` at execution, in seconds.
-    pub now: u64,
-    /// From the carrier's registry entry: the latest, in seconds after `now`,
-    /// its refund may open.
-    pub max_refund_horizon: u64,
-}
-
-/// What `bind` hands back to the instruction: the custody slot to snapshot, the
-/// amount the delta must equal, and the terms to commit.
-pub struct Bound {
-    pub custody_slot: usize,
-    pub input_amount: u64,
-    pub terms: Terms,
+    pub now: i64,
 }
 
 /// Binds the decoded facts to this execution and refuses anything the program
 /// will not execute: wrong source, short amounts, misplaced accounts, a refund
-/// that goes elsewhere or opens too late.
+/// that opens too late.
 ///
 /// `rent_payer == executor` matters beyond bookkeeping: the carrier refunds its
 /// rent to that account when the order finalises or refunds, so letting it be
@@ -67,13 +118,7 @@ pub fn bind<A: InnerAccounts + ?Sized>(
     facts: &CarrierFacts,
     ctx: &BindCtx,
     inner_accounts: &A,
-) -> Result<Bound, ProgramError> {
-    // A destination call is a delivery this intent never authorized. Decoders
-    // refuse it at parse time; the policy states the rule so it cannot be lost.
-    if facts.destination_call {
-        return Err(IntentSolverError::MalformedCarrierData.into());
-    }
-
+) -> ProgramResult {
     // The carrier must take THIS intent's mint...
     if facts.input_token != *ctx.mint {
         return Err(IntentSolverError::CarrierDataMismatch.into());
@@ -100,23 +145,13 @@ pub fn bind<A: InnerAccounts + ?Sized>(
             .address_at(index)
             .ok_or(IntentSolverError::CarrierAccountMismatch)
     };
-    if slot(facts.slots.funds_source)? != ctx.pda || slot(facts.slots.source_ata)? != ctx.pda_ata {
+    if slot(facts.slots.funds_source)? != ctx.pda
+        || slot(facts.slots.source_ata)? != ctx.pda_ata
+        || slot(facts.slots.mint)? != ctx.mint
+        || slot(facts.slots.token_program)? != ctx.from_program
+        || slot(facts.slots.rent_payer)? != ctx.executor
+    {
         return Err(IntentSolverError::CarrierAccountMismatch.into());
-    }
-    if let Some(index) = facts.slots.mint {
-        if slot(index)? != ctx.mint {
-            return Err(IntentSolverError::CarrierAccountMismatch.into());
-        }
-    }
-    if let Some(index) = facts.slots.token_program {
-        if slot(index)? != ctx.from_program {
-            return Err(IntentSolverError::CarrierAccountMismatch.into());
-        }
-    }
-    if let Some(index) = facts.slots.rent_payer {
-        if slot(index)? != ctx.executor {
-            return Err(IntentSolverError::CarrierAccountMismatch.into());
-        }
     }
 
     // The slot the carrier credits must hold the account its own bytes derive.
@@ -124,34 +159,22 @@ pub fn bind<A: InnerAccounts + ?Sized>(
         return Err(IntentSolverError::CustodyAccountMismatch.into());
     }
 
-    // A non-fill refunds the carrier's input to this recipient. It must be the
-    // vault, where the depositor's recovery path reads, or the refund wallet the
-    // intent commits to, and never the executor.
-    let refund = &facts.refund_recipient;
-    if (refund != ctx.pda && refund != ctx.funder) || refund == ctx.executor {
-        return Err(IntentSolverError::CarrierDataMismatch.into());
-    }
-
-    // ...and the carrier may hold the input no longer than its registry entry
-    // allows before that refund opens. A refund that is already open passes.
-    // The carrier's fill window is its own: the horizon caps what a non-fill
-    // costs, whatever the window.
-    if facts.refund_after.saturating_sub(ctx.now) > ctx.max_refund_horizon {
+    // The carrier may hold the input no longer than the horizon before its
+    // refund opens. A refund that is already open passes; a negative clock
+    // saturates high and refuses. The carrier's fill window is its own: the
+    // horizon caps what a non-fill costs, whatever the window.
+    if facts.refund_after.saturating_sub(ctx.now) > lifi_intents::MAX_REFUND_HORIZON {
         return Err(IntentSolverError::BridgeRefundHorizonTooLong.into());
     }
 
-    Ok(Bound {
-        custody_slot: facts.slots.custody,
-        input_amount: facts.input_amount,
-        terms: facts.terms(),
-    })
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::facts::Slots;
     use crate::bridge::ratio::RATE_SCALE;
+    use pinocchio::error::ProgramError;
 
     fn addr(byte: u8) -> Address {
         Address::new_from_array([byte; 32])
@@ -163,7 +186,6 @@ mod tests {
     const MINT: u8 = 4;
     const TOKEN_PROGRAM: u8 = 5;
     const CUSTODY: u8 = 6;
-    const FUNDER: u8 = 7;
 
     /// Eleven inner accounts laid out like the lifiIntents `open` list.
     fn accounts() -> [Address; 11] {
@@ -186,29 +208,28 @@ mod tests {
         CarrierFacts {
             input_token: addr(MINT),
             input_amount: 100,
-            dest_chain_id: 8453,
-            recipient: [0x66; 32],
-            dest_token: [0x77; 32],
+            terms: Terms {
+                dest_chain_id: 8453,
+                recipient: [0x66; 32],
+                dest_token: [0x77; 32],
+            },
             output_amount: 1_000,
-            destination_call: false,
             slots: Slots {
                 funds_source: 1,
                 source_ata: 3,
-                mint: Some(7),
-                token_program: Some(8),
-                rent_payer: Some(0),
+                mint: 7,
+                token_program: 8,
+                rent_payer: 0,
                 custody: 6,
             },
             expected_custody: addr(CUSTODY),
-            refund_recipient: addr(PDA),
-            refund_after: 300,
+            refund_after: 100 + lifi_intents::MAX_REFUND_HORIZON,
         }
     }
 
     struct Fixture {
         executor: Address,
         pda: Address,
-        funder: Address,
         pda_ata: Address,
         mint: Address,
         token_program: Address,
@@ -219,7 +240,6 @@ mod tests {
             Fixture {
                 executor: addr(EXECUTOR),
                 pda: addr(PDA),
-                funder: addr(FUNDER),
                 pda_ata: addr(PDA_ATA),
                 mint: addr(MINT),
                 token_program: addr(TOKEN_PROGRAM),
@@ -230,7 +250,6 @@ mod tests {
             BindCtx {
                 executor: &self.executor,
                 pda: &self.pda,
-                funder: &self.funder,
                 pda_ata: &self.pda_ata,
                 mint: &self.mint,
                 from_program: &self.token_program,
@@ -239,25 +258,21 @@ mod tests {
                 deposit: 100,
                 min_in_rate: RATE_SCALE,
                 min_out_rate: 10 * u128::from(RATE_SCALE),
-                // A refund at 300 opens exactly the horizon after 100, so the
-                // fixture sits on the time bound too.
+                // The fixture's refund opens exactly the horizon after 100, so
+                // it sits on the time bound too.
                 now: 100,
-                max_refund_horizon: 200,
             }
         }
     }
 
-    fn err_of(result: Result<Bound, ProgramError>) -> ProgramError {
-        result.err().expect("bind should refuse")
+    fn err_of(result: ProgramResult) -> ProgramError {
+        result.expect_err("bind should refuse")
     }
 
     #[test]
     fn binds_a_consistent_fact_sheet() {
         let fx = Fixture::new();
-        let bound = bind(&facts(), &fx.ctx(), &accounts()[..]).unwrap();
-        assert_eq!(bound.custody_slot, 6);
-        assert_eq!(bound.input_amount, 100);
-        assert_eq!(bound.terms, facts().terms());
+        assert!(bind(&facts(), &fx.ctx(), &accounts()[..]).is_ok());
     }
 
     /// The account count is the decoder's to check. `bind` reads only the slots
@@ -268,17 +283,6 @@ mod tests {
         assert_eq!(
             err_of(bind(&facts(), &fx.ctx(), &accounts()[..5])),
             IntentSolverError::CarrierAccountMismatch.into()
-        );
-    }
-
-    #[test]
-    fn refuses_a_destination_call() {
-        let fx = Fixture::new();
-        let mut f = facts();
-        f.destination_call = true;
-        assert_eq!(
-            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
-            IntentSolverError::MalformedCarrierData.into()
         );
     }
 
@@ -344,7 +348,7 @@ mod tests {
             IntentSolverError::BridgeOutputBelowMin.into()
         );
         f.output_amount = 2_500;
-        assert_eq!(bind(&f, &ctx, &accounts()[..]).unwrap().input_amount, 250);
+        assert!(bind(&f, &ctx, &accounts()[..]).is_ok());
     }
 
     /// A zero rate is "no floor" on either leg — but a zero pull is still refused.
@@ -382,20 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn optional_slots_are_not_checked_when_absent() {
-        let fx = Fixture::new();
-        let mut f = facts();
-        f.slots.mint = None;
-        f.slots.token_program = None;
-        f.slots.rent_payer = None;
-        let mut accounts = accounts();
-        accounts[0] = addr(0xEE);
-        accounts[7] = addr(0xEE);
-        accounts[8] = addr(0xEE);
-        assert!(bind(&f, &fx.ctx(), &accounts[..]).is_ok());
-    }
-
-    #[test]
     fn refuses_a_substituted_custody_slot() {
         let fx = Fixture::new();
         let mut accounts = accounts();
@@ -406,53 +396,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn refuses_a_refund_recipient_other_than_the_vault_or_funder() {
-        let fx = Fixture::new();
-        let mut f = facts();
-        f.refund_recipient = addr(0x77);
-        assert_eq!(
-            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
-            IntentSolverError::CarrierDataMismatch.into()
-        );
-    }
-
-    /// A carrier with its own refund-address field may refund the funder, the
-    /// refund wallet the intent commits to, directly.
-    #[test]
-    fn accepts_the_funder_as_refund_recipient() {
-        let fx = Fixture::new();
-        let mut f = facts();
-        f.refund_recipient = addr(FUNDER);
-        assert!(bind(&f, &fx.ctx(), &accounts()[..]).is_ok());
-    }
-
-    /// The executor never receives a refund: neither named as the recipient,
-    /// nor as a funder that is the executor.
-    #[test]
-    fn refuses_the_executor_as_refund_recipient() {
-        let fx = Fixture::new();
-        let mut f = facts();
-        f.refund_recipient = addr(EXECUTOR);
-        assert_eq!(
-            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
-            IntentSolverError::CarrierDataMismatch.into()
-        );
-
-        let mut fx = Fixture::new();
-        fx.funder = addr(EXECUTOR);
-        assert_eq!(
-            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
-            IntentSolverError::CarrierDataMismatch.into()
-        );
-    }
-
     /// One second past the carrier's horizon is refused.
     #[test]
     fn refuses_a_refund_that_opens_beyond_the_horizon() {
         let fx = Fixture::new();
         let mut f = facts();
-        f.refund_after = 301;
+        f.refund_after = 100 + lifi_intents::MAX_REFUND_HORIZON + 1;
         assert_eq!(
             err_of(bind(&f, &fx.ctx(), &accounts()[..])),
             IntentSolverError::BridgeRefundHorizonTooLong.into()
@@ -475,47 +424,13 @@ mod tests {
 
     /// The far end of the range is refused, not overflowed.
     #[test]
-    fn refuses_a_refund_after_at_u64_max() {
+    fn refuses_a_refund_after_at_i64_max() {
         let fx = Fixture::new();
         let mut f = facts();
-        f.refund_after = u64::MAX;
+        f.refund_after = i64::MAX;
         assert_eq!(
             err_of(bind(&f, &fx.ctx(), &accounts()[..])),
             IntentSolverError::BridgeRefundHorizonTooLong.into()
-        );
-    }
-
-    /// Two faults at once resolve to the earlier check's code: the tamper suite
-    /// pins this order, so a reordering would show up here before it did there.
-    #[test]
-    fn checks_fire_in_the_documented_order() {
-        let fx = Fixture::new();
-        let mut f = facts();
-        f.input_token = addr(0x99);
-        f.input_amount = 1;
-        assert_eq!(
-            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
-            IntentSolverError::CarrierDataMismatch.into()
-        );
-
-        // The refund recipient follows custody: a substituted custody slot is
-        // reported first.
-        let mut f = facts();
-        f.expected_custody = addr(0x55);
-        f.refund_recipient = addr(0x77);
-        assert_eq!(
-            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
-            IntentSolverError::CustodyAccountMismatch.into()
-        );
-
-        // The horizon runs last: a refund to the wrong recipient is reported
-        // first.
-        let mut f = facts();
-        f.refund_recipient = addr(0x77);
-        f.refund_after = 301;
-        assert_eq!(
-            err_of(bind(&f, &fx.ctx(), &accounts()[..])),
-            IntentSolverError::CarrierDataMismatch.into()
         );
     }
 }

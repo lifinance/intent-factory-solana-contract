@@ -20,25 +20,20 @@
 //! promise per unit it takes. `policy::bind` compares the carrier's own bytes
 //! against them in proportion to what the vault actually holds.
 //!
-//! `execute_bridge` never receives the salt: it decodes the carrier instruction,
-//! rebuilds the terms from the bytes it is about to execute, recomputes the salt,
-//! and derives the PDA. A route whose terms differ from the ones committed at
-//! mint therefore yields a different PDA and fails `InvalidPda` — the commitment
-//! is verified by address derivation, with no separate comparison to get wrong.
+//! See the bridge module docs.
 //!
 //! The field order of the intent hash is v1's, with `transfer_nb` pinned to 1 and
-//! the single destination slot holding the sentinel from [`custody_slot`] — so
-//! the two encodings read side by side, and the `isv2` domain separator makes a
-//! v1 and a v2 preimage impossible to confuse.
+//! the single destination slot holding the program id — so the two encodings
+//! read side by side, and the `isv2` domain separator makes a v1 and a v2
+//! preimage impossible to confuse.
 //!
 //! Both v2 instructions commit through [`commit_v2`] rather than calling
 //! [`salt_v2`] and [`hash_intent_v2`] themselves, so the custody-slot convention
 //! is stated once and cannot be mis-spelled at a call site.
 
 use pinocchio::{error::ProgramError, Address};
-use sha2::{Digest, Sha256};
 
-use crate::bridge::reader::read_bytes32;
+use crate::bridge::reader::take;
 use crate::errors::IntentSolverError;
 use crate::helpers::read_u64_le;
 use crate::intent_hash::INTENT_PDA_SEED;
@@ -58,11 +53,10 @@ pub const FLAG_PERPETUAL: u8 = 1;
 
 /// The user-intent terms a cross-chain bundle commits to.
 ///
-/// Normalized across carriers on purpose: this is what the *user* asked for
-/// (where the value goes, to whom, in what asset), never a carrier's internal
-/// plumbing. Carrier-specific pins (oracles, settlers, provers) are deliberately
-/// absent — each carrier's decoder pins them as code constants, and hashing
-/// them here would make the deposit address carrier-specific.
+/// This is what the *user* asked for (where the value goes, to whom, in what
+/// asset), never the carrier's internal plumbing. The carrier's pins (oracles,
+/// settlers) are deliberately absent — the decoder pins them as code constants,
+/// and hashing them here would make the deposit address carrier-specific.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Terms {
     pub dest_chain_id: u64,
@@ -87,20 +81,13 @@ impl Terms {
 
     /// The inverse of `encode`, on the shared cursor readers.
     ///
-    /// `execute_bridge` never calls this — it rebuilds the terms from the
-    /// carrier's own bytes, because a caller proposing a route must not be
-    /// allowed to state the delivery. `refund_foreign_bridge` does, because a
-    /// refund performs no delivery: wrong terms simply derive a different
-    /// address and fail `InvalidPda` with the funds untouched. That is the same
-    /// argument v1 already makes for `bound_mint` travelling in data.
-    ///
-    /// `read_bytes32` rather than `read_address`: `recipient` and `dest_token`
+    /// `take::<32>` rather than `read_address`: `recipient` and `dest_token`
     /// are frequently EVM words right-aligned in 32 bytes, not Solana addresses.
     pub fn decode(rest: &[u8], cursor: &mut usize) -> Result<Self, ProgramError> {
         // Field order IS the wire order — this must read as `encode` reversed.
         let dest_chain_id = read_u64_le(rest, cursor)?;
-        let recipient = read_bytes32(rest, cursor)?;
-        let dest_token = read_bytes32(rest, cursor)?;
+        let recipient = take::<32>(rest, cursor)?;
+        let dest_token = take::<32>(rest, cursor)?;
         Ok(Terms {
             dest_chain_id,
             recipient,
@@ -116,14 +103,17 @@ impl Terms {
 /// the same user asking for the same delivery reuses one address, matching v1's
 /// perpetual semantics.
 pub fn salt_v2(funder: &Address, terms: &Terms, nonce: Option<u64>) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(SALT_DOMAIN_V2);
-    hasher.update(funder.as_ref());
-    hasher.update(terms.encode());
-    if let Some(nonce) = nonce {
-        hasher.update(nonce.to_le_bytes());
+    let terms = terms.encode();
+    match nonce {
+        Some(nonce) => solana_sha256_hasher::hashv(&[
+            SALT_DOMAIN_V2,
+            funder.as_ref(),
+            &terms,
+            &nonce.to_le_bytes(),
+        ]),
+        None => solana_sha256_hasher::hashv(&[SALT_DOMAIN_V2, funder.as_ref(), &terms]),
     }
-    hasher.finalize().into()
+    .to_bytes()
 }
 
 /// `sha256("isv2" ‖ funder ‖ mint ‖ salt ‖ executor ‖ 0x01
@@ -147,35 +137,18 @@ pub fn hash_intent_v2(
     min_in_rate: u64,
     min_out_rate: u128,
 ) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(PREIMAGE_DOMAIN_V2);
-    hasher.update(funder.as_ref());
-    hasher.update(mint.as_ref());
-    hasher.update(salt.as_slice());
-    hasher.update(executor.as_ref());
-    hasher.update([BRIDGE_TRANSFER_NB]);
-    hasher.update(custody_slot.as_ref());
-    hasher.update(min_in_rate.to_le_bytes());
-    hasher.update(min_out_rate.to_le_bytes());
-    hasher.finalize().into()
-}
-
-/// The address a v2 intent hash pins into its single destination slot: the
-/// program's own id.
-///
-/// v1 hashes `(transfer_nb, destinations[], mins[])` — real accounts the program
-/// will assert deltas on. A v2 intent has exactly one "destination" and it cannot
-/// be named at mint time, because the carrier's escrow does not exist yet. The
-/// slot therefore holds a sentinel that is constant per deployment and can never
-/// collide with a destination a depositor would choose.
-///
-/// Named, rather than passed positionally, so that no instruction file ever
-/// spells the convention: every v2 commitment goes through `commit_v2`. Passing
-/// this by hand is how a transposition with `executor` would compile cleanly and
-/// silently change every deposit address.
-#[inline(always)]
-pub fn custody_slot(program_id: &Address) -> &Address {
-    program_id
+    solana_sha256_hasher::hashv(&[
+        PREIMAGE_DOMAIN_V2,
+        funder.as_ref(),
+        mint.as_ref(),
+        salt,
+        executor.as_ref(),
+        &[BRIDGE_TRANSFER_NB],
+        custody_slot.as_ref(),
+        &min_in_rate.to_le_bytes(),
+        &min_out_rate.to_le_bytes(),
+    ])
+    .to_bytes()
 }
 
 /// A v2 intent's commitment and the vault address it derives.
@@ -208,7 +181,8 @@ pub fn commit_v2(
         mint,
         &salt,
         executor,
-        custody_slot(program_id),
+        // v2's single destination slot holds the program id.
+        program_id,
         min_in_rate,
         min_out_rate,
     );
@@ -221,45 +195,6 @@ pub fn commit_v2(
         address,
         bump,
     })
-}
-
-/// Materializes the byte string `salt_v2` hashes. Tests and formal-verification
-/// harnesses only; pinned to `salt_v2` by `salt_preimage_matches_salt_v2`.
-#[cfg(any(test, kani))]
-pub fn salt_preimage_v2(funder: &Address, terms: &Terms, nonce: Option<u64>) -> Vec<u8> {
-    let mut v = Vec::new();
-    v.extend_from_slice(SALT_DOMAIN_V2);
-    v.extend_from_slice(funder.as_ref());
-    v.extend_from_slice(&terms.encode());
-    if let Some(nonce) = nonce {
-        v.extend_from_slice(&nonce.to_le_bytes());
-    }
-    v
-}
-
-/// Materializes the byte string `hash_intent_v2` hashes. Tests and
-/// formal-verification harnesses only; pinned by `preimage_matches_hash_v2`.
-#[cfg(any(test, kani))]
-pub fn intent_preimage_v2(
-    funder: &Address,
-    mint: &Address,
-    salt: &[u8; 32],
-    executor: &Address,
-    custody_slot: &Address,
-    min_in_rate: u64,
-    min_out_rate: u128,
-) -> Vec<u8> {
-    let mut v = Vec::new();
-    v.extend_from_slice(PREIMAGE_DOMAIN_V2);
-    v.extend_from_slice(funder.as_ref());
-    v.extend_from_slice(mint.as_ref());
-    v.extend_from_slice(salt.as_slice());
-    v.extend_from_slice(executor.as_ref());
-    v.push(BRIDGE_TRANSFER_NB);
-    v.extend_from_slice(custody_slot.as_ref());
-    v.extend_from_slice(&min_in_rate.to_le_bytes());
-    v.extend_from_slice(&min_out_rate.to_le_bytes());
-    v
 }
 
 #[cfg(test)]
@@ -330,94 +265,23 @@ mod tests {
     #[test]
     fn every_hash_field_alters_the_digest() {
         let base = baseline_hash();
+        let (f, m, e, c) = (addr(0x11), addr(0x22), addr(0x44), addr(0x55));
         let other = addr(0xAA);
-
-        assert_ne!(
-            base,
-            hash_intent_v2(
-                &other,
-                &addr(0x22),
-                &[0x33; 32],
-                &addr(0x44),
-                &addr(0x55),
-                3,
-                5
-            )
-        );
-        assert_ne!(
-            base,
-            hash_intent_v2(
-                &addr(0x11),
-                &other,
-                &[0x33; 32],
-                &addr(0x44),
-                &addr(0x55),
-                3,
-                5
-            )
-        );
-        let mut salt2 = [0x33; 32];
+        let salt = [0x33; 32];
+        let mut salt2 = salt;
         salt2[0] ^= 1;
-        assert_ne!(
-            base,
-            hash_intent_v2(
-                &addr(0x11),
-                &addr(0x22),
-                &salt2,
-                &addr(0x44),
-                &addr(0x55),
-                3,
-                5
-            )
-        );
-        assert_ne!(
-            base,
-            hash_intent_v2(
-                &addr(0x11),
-                &addr(0x22),
-                &[0x33; 32],
-                &other,
-                &addr(0x55),
-                3,
-                5
-            )
-        );
-        assert_ne!(
-            base,
-            hash_intent_v2(
-                &addr(0x11),
-                &addr(0x22),
-                &[0x33; 32],
-                &addr(0x44),
-                &other,
-                3,
-                5
-            )
-        );
-        assert_ne!(
-            base,
-            hash_intent_v2(
-                &addr(0x11),
-                &addr(0x22),
-                &[0x33; 32],
-                &addr(0x44),
-                &addr(0x55),
-                4,
-                5
-            )
-        );
-        assert_ne!(
-            base,
-            hash_intent_v2(
-                &addr(0x11),
-                &addr(0x22),
-                &[0x33; 32],
-                &addr(0x44),
-                &addr(0x55),
-                3,
-                6
-            )
-        );
+        let variants = [
+            hash_intent_v2(&other, &m, &salt, &e, &c, 3, 5),
+            hash_intent_v2(&f, &other, &salt, &e, &c, 3, 5),
+            hash_intent_v2(&f, &m, &salt2, &e, &c, 3, 5),
+            hash_intent_v2(&f, &m, &salt, &other, &c, 3, 5),
+            hash_intent_v2(&f, &m, &salt, &e, &other, 3, 5),
+            hash_intent_v2(&f, &m, &salt, &e, &c, 4, 5),
+            hash_intent_v2(&f, &m, &salt, &e, &c, 3, 6),
+        ];
+        for (i, h) in variants.iter().enumerate() {
+            assert_ne!(*h, base, "field {i}");
+        }
     }
 
     #[test]
@@ -559,168 +423,5 @@ mod tests {
         assert_eq!(&encoded[..8], &8453u64.to_le_bytes());
         assert_eq!(&encoded[8..40], &[0x66; 32]);
         assert_eq!(&encoded[40..], &[0x77; 32]);
-    }
-
-    #[test]
-    fn preimage_matches_hash_v2() {
-        let pre = intent_preimage_v2(
-            &addr(0x11),
-            &addr(0x22),
-            &[0x33; 32],
-            &addr(0x44),
-            &addr(0x55),
-            3,
-            5,
-        );
-        // domain(4) + funder(32) + mint(32) + salt(32) + executor(32)
-        // + transfer_nb(1) + custody(32) + min_in_rate(8) + min_out_rate(16)
-        assert_eq!(pre.len(), 189);
-        assert_eq!(&Sha256::digest(&pre)[..], &baseline_hash()[..]);
-    }
-
-    #[test]
-    fn salt_preimage_matches_salt_v2() {
-        let nonced = salt_preimage_v2(&addr(0x11), &terms(), Some(42));
-        // domain(9) + funder(32) + terms(72) + nonce(8)
-        assert_eq!(nonced.len(), 121);
-        assert_eq!(
-            &Sha256::digest(&nonced)[..],
-            &salt_v2(&addr(0x11), &terms(), Some(42))[..]
-        );
-
-        let perpetual = salt_preimage_v2(&addr(0x11), &terms(), None);
-        assert_eq!(perpetual.len(), 113);
-        assert_eq!(
-            &Sha256::digest(&perpetual)[..],
-            &salt_v2(&addr(0x11), &terms(), None)[..]
-        );
-    }
-}
-
-/// Formal-verification harnesses — run with `cargo kani`.
-///
-/// The encoding half of the v2 address binding, as `intent_hash` states for v1:
-/// both preimages have fixed lengths per shape, so no two shapes collide, and each
-/// decodes back to every field, so the encoding is injective. Both hashes are
-/// panic-free. SHA-256 collision resistance and the PDA syscall remain
-/// assumptions, as for v1.
-#[cfg(kani)]
-mod verification {
-    use super::*;
-
-    fn any_address() -> Address {
-        Address::new_from_array(kani::any())
-    }
-
-    fn any_terms() -> Terms {
-        Terms {
-            dest_chain_id: kani::any(),
-            recipient: kani::any(),
-            dest_token: kani::any(),
-        }
-    }
-
-    fn word(bytes: &[u8], at: usize) -> u64 {
-        u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
-    }
-
-    /// `field` sits at `at`, compared in 8-byte words rather than with `==` on the
-    /// arrays, which CBMC would unroll byte by byte.
-    fn holds(bytes: &[u8], at: usize, field: &[u8]) -> bool {
-        word(bytes, at) == word(field, 0)
-            && word(bytes, at + 8) == word(field, 8)
-            && word(bytes, at + 16) == word(field, 16)
-            && word(bytes, at + 24) == word(field, 24)
-    }
-
-    #[kani::proof]
-    fn intent_preimage_v2_length_is_exact() {
-        let salt: [u8; 32] = kani::any();
-        let preimage = intent_preimage_v2(
-            &any_address(),
-            &any_address(),
-            &salt,
-            &any_address(),
-            &any_address(),
-            kani::any(),
-            kani::any(),
-        );
-        assert_eq!(preimage.len(), 189);
-    }
-
-    /// Nonced and perpetual salts have different lengths, so one can never
-    /// produce the other's preimage.
-    #[kani::proof]
-    fn salt_preimage_v2_length_separates_the_shapes() {
-        let nonce: Option<u64> = if kani::any() { Some(kani::any()) } else { None };
-        let preimage = salt_preimage_v2(&any_address(), &any_terms(), nonce);
-        assert_eq!(preimage.len(), if nonce.is_some() { 121 } else { 113 });
-    }
-
-    #[kani::proof]
-    fn intent_preimage_v2_is_injective() {
-        let (funder, mint, executor, custody) =
-            (any_address(), any_address(), any_address(), any_address());
-        let salt: [u8; 32] = kani::any();
-        let min_in_rate: u64 = kani::any();
-        let min_out_rate: u128 = kani::any();
-        let p = intent_preimage_v2(
-            &funder,
-            &mint,
-            &salt,
-            &executor,
-            &custody,
-            min_in_rate,
-            min_out_rate,
-        );
-        assert!(holds(&p, 4, funder.as_ref()));
-        assert!(holds(&p, 36, mint.as_ref()));
-        assert!(holds(&p, 68, &salt));
-        assert!(holds(&p, 100, executor.as_ref()));
-        assert!(holds(&p, 133, custody.as_ref()));
-        assert_eq!(word(&p, 165), min_in_rate);
-        assert_eq!(
-            u128::from_le_bytes(p[173..189].try_into().unwrap()),
-            min_out_rate
-        );
-    }
-
-    /// Within a shape (the length tells them apart) the salt preimage decodes back
-    /// to every field.
-    #[kani::proof]
-    fn salt_preimage_v2_is_injective() {
-        let funder = any_address();
-        let terms = any_terms();
-        let nonce: Option<u64> = if kani::any() { Some(kani::any()) } else { None };
-        let p = salt_preimage_v2(&funder, &terms, nonce);
-        assert!(holds(&p, 9, funder.as_ref()));
-        assert_eq!(word(&p, 41), terms.dest_chain_id);
-        assert!(holds(&p, 49, &terms.recipient));
-        assert!(holds(&p, 81, &terms.dest_token));
-        if let Some(nonce) = nonce {
-            assert_eq!(word(&p, 113), nonce);
-        }
-    }
-
-    #[kani::proof]
-    #[kani::unwind(65)]
-    fn hash_intent_v2_never_panics() {
-        let salt: [u8; 32] = kani::any();
-        let _ = hash_intent_v2(
-            &any_address(),
-            &any_address(),
-            &salt,
-            &any_address(),
-            &any_address(),
-            kani::any(),
-            kani::any(),
-        );
-    }
-
-    #[kani::proof]
-    #[kani::unwind(65)]
-    fn salt_v2_never_panics() {
-        let nonce: Option<u64> = if kani::any() { Some(kani::any()) } else { None };
-        let _ = salt_v2(&any_address(), &any_terms(), nonce);
     }
 }

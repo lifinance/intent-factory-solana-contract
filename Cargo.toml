@@ -37,6 +37,9 @@ pinocchio-system = "0.6.1"
 pinocchio-token = "0.6.0"
 pinocchio-token-2022 = "0.3.1"
 sha2 = "0.10.9"
+# sha256 for the v2 commitment. On SBF this is the `sol_sha256` syscall; `sha2`
+# is the host backend, required off-chain or host-side `hashv` panics.
+solana-sha256-hasher = { version = "3.1.0", features = ["sha2"] }
 # keccak for carrier order ids (lifiIntents derives every escrow account from
 # keccak256 of the order). On SBF this is the `sol_keccak256` syscall; the `sha3`
 # backend it enables is target-gated to non-Solana builds, so the on-chain binary

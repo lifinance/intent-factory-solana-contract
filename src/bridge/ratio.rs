@@ -36,11 +36,6 @@ pub fn mul_u128_u64(a: u128, b: u64) -> (u64, u128) {
     (hi as u64, lo_sum)
 }
 
-/// `lhs ≥ rhs` for two 192-bit values from [`mul_u128_u64`].
-pub fn ge_u192(lhs: (u64, u128), rhs: (u64, u128)) -> bool {
-    lhs.0 > rhs.0 || (lhs.0 == rhs.0 && lhs.1 >= rhs.1)
-}
-
 /// The input rule, `input / deposit ≥ min_in_rate / S`, compared as
 /// `input · S ≥ deposit · min_in_rate`. Both products are `u64 × u64`.
 pub fn input_meets_rate(input: u64, deposit: u64, min_in_rate: u64) -> bool {
@@ -48,12 +43,10 @@ pub fn input_meets_rate(input: u64, deposit: u64, min_in_rate: u64) -> bool {
 }
 
 /// The output rule, `output / input ≥ min_out_rate / S`, compared as
-/// `output · S ≥ input · min_out_rate` in 192 bits.
+/// `output · S ≥ input · min_out_rate` in 192 bits. The `(hi, lo)` tuples compare
+/// high limb first, which is numeric order.
 pub fn output_meets_rate(output: u128, input: u64, min_out_rate: u128) -> bool {
-    ge_u192(
-        mul_u128_u64(output, RATE_SCALE),
-        mul_u128_u64(min_out_rate, input),
-    )
+    mul_u128_u64(output, RATE_SCALE) >= mul_u128_u64(min_out_rate, input)
 }
 
 #[cfg(test)]
@@ -112,15 +105,6 @@ mod tests {
         );
         assert_eq!(mul_u128_u64(0, u64::MAX), (0, 0));
         assert_eq!(mul_u128_u64(u128::MAX, 0), (0, 0));
-    }
-
-    #[test]
-    fn the_192_bit_compare_orders_by_high_limb_first() {
-        assert!(ge_u192((1, 0), (0, u128::MAX)));
-        assert!(!ge_u192((0, u128::MAX), (1, 0)));
-        assert!(ge_u192((3, 7), (3, 7)));
-        assert!(ge_u192((3, 8), (3, 7)));
-        assert!(!ge_u192((3, 6), (3, 7)));
     }
 
     /// At the reference deposit the rules are exactly the quote-time amounts:
@@ -191,7 +175,7 @@ mod tests {
 
 /// Formal-verification harnesses — run with `cargo kani`.
 ///
-/// `ge_u192` and the input rule are proved for every input. The 192-bit product
+/// The input rule is proved for every input. The 192-bit product
 /// itself is not: a bit-level proof that `mul_u128_u64` is exact does not close
 /// within the solver's budget, so it rests on `known_answer_192_bit_products`,
 /// `output_compare_is_exact_beyond_u128` and the
@@ -199,26 +183,6 @@ mod tests {
 #[cfg(kani)]
 mod verification {
     use super::*;
-
-    /// `lhs ≥ rhs` over three 64-bit limbs, most significant first.
-    fn limbs_ge(lhs: [u64; 3], rhs: [u64; 3]) -> bool {
-        if lhs[2] != rhs[2] {
-            return lhs[2] > rhs[2];
-        }
-        if lhs[1] != rhs[1] {
-            return lhs[1] > rhs[1];
-        }
-        lhs[0] >= rhs[0]
-    }
-
-    /// `ge_u192` orders two 192-bit values as numbers.
-    #[kani::proof]
-    fn ge_u192_orders_192_bit_values() {
-        let lhs: (u64, u128) = (kani::any(), kani::any());
-        let rhs: (u64, u128) = (kani::any(), kani::any());
-        let as_limbs = |v: (u64, u128)| [v.1 as u64, (v.1 >> 64) as u64, v.0];
-        assert_eq!(ge_u192(lhs, rhs), limbs_ge(as_limbs(lhs), as_limbs(rhs)));
-    }
 
     /// The input rule's two `u64 × u64` products never overflow `u128`.
     #[kani::proof]

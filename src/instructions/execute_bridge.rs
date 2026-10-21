@@ -7,11 +7,7 @@
 //! the carrier instruction it is about to run, and re-derives the deposit address
 //! from them.
 //!
-//! That inversion is the whole design. The caller never supplies the salt, so it
-//! cannot assert a delivery it is not performing: if the route in front of the
-//! program would send the value to a different chain, recipient or token than the
-//! depositor was promised, the recomputed address simply is not the account
-//! holding the funds, and the transaction fails `InvalidPda`.
+//! See the bridge module docs.
 //!
 //! Variant 3 is SPL-only. A native-SOL v2 intent is never executed — its carrier
 //! would have to name an SPL mint, and there is no ATA to bind — so a System
@@ -34,11 +30,10 @@ use pinocchio::{
 
 use crate::bridge::commitment::commit_v2;
 use crate::bridge::cpi_scan::{bind_accounts, invoke_all, scan_framing};
-use crate::bridge::facts::DecodeCtx;
+use crate::bridge::lifi_intents;
 use crate::bridge::log::log_bytes;
 use crate::bridge::policy::{bind, BindCtx};
 use crate::bridge::prefix::parse_prefix;
-use crate::bridge::{decode_carrier, registered_carrier};
 use crate::errors::IntentSolverError;
 use crate::helpers::{close_pda_ata, read_spl_balance, verify_spl_source_ata};
 use crate::intent_hash::INTENT_PDA_SEED;
@@ -52,23 +47,10 @@ pub fn execute_bridge(
     let (prefix, cpi_start) = parse_prefix(rest)?;
 
     // ---- 2. Account list (executor, pda, funder, from_program, pda_ata, CPIs) ------------
-    let mut idx = 0usize;
-    let executor = accounts
-        .get(idx)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
-    let pda = accounts
-        .get(idx)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
-    let funder = accounts
-        .get(idx)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
-    let from_program = accounts
-        .get(idx)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
+    let accounts: &[AccountView] = accounts;
+    let [executor, pda, funder, from_program, rest_accounts @ ..] = accounts else {
+        return Err(IntentSolverError::NotEnoughAccounts.into());
+    };
 
     if !executor.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
@@ -85,10 +67,9 @@ pub fn execute_bridge(
     {
         return Err(IntentSolverError::WrongTokenProgram.into());
     }
-    let pda_ata = accounts
-        .get(idx)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    idx += 1;
+    let [pda_ata, cpi_accounts @ ..] = rest_accounts else {
+        return Err(IntentSolverError::NotEnoughAccounts.into());
+    };
     let mint_pubkey = verify_spl_source_ata(pda, from_program, pda_ata)?;
     // The vault balance the committed share is measured against, read before
     // any CPI can move it.
@@ -98,66 +79,43 @@ pub fn execute_bridge(
     // Nothing is invoked yet: the carrier's bytes decide the deposit address, so
     // they must be read — and every framing, callee and consumption rule
     // enforced — before the first CPI runs.
-    let scan = bind_accounts(
-        scan_framing(rest, cpi_start, prefix.cpi_count)?,
-        accounts,
-        idx,
-        program_id,
-    )?;
-
-    let carrier_block = scan.carrier_block();
-    let carrier_slice = accounts
-        .get(carrier_block.acc_start..carrier_block.acc_start + carrier_block.acc_count as usize)
-        .ok_or(IntentSolverError::NotEnoughAccounts)?;
-    let carrier_program = carrier_slice[0].address();
-    let carrier_accounts = &carrier_slice[1..];
-    let carrier_data = rest
-        .get(carrier_block.data_start..carrier_block.data_end)
-        .ok_or(IntentSolverError::InsufficientData)?;
+    let mut framing = scan_framing(rest, cpi_start, prefix.cpi_count)?;
+    let carrier = framing.blocks[bind_accounts(&mut framing, cpi_accounts, program_id)?];
+    let carrier_accounts = &carrier.accounts[1..];
 
     // ---- 5. Decode the carrier instruction and bind its facts to this intent -------------
     // The decoder owns shape and returns normalized facts; `bind` owns every
-    // comparison with the intent and runs the same way for every carrier.
-    let facts = decode_carrier(
-        carrier_program,
-        carrier_data,
+    // comparison with the intent.
+    let facts = lifi_intents::decode(
+        carrier.data,
         carrier_accounts,
-        &DecodeCtx {
-            mint: &mint_pubkey,
-            from_program: from_program.address(),
-        },
+        &mint_pubkey,
+        from_program.address(),
     )?;
-    // The scan admitted this program as a carrier, so the lookup cannot miss;
-    // it refuses with `decode_carrier`'s own fallback code rather than panicking.
-    let carrier = registered_carrier(carrier_program).ok_or(IntentSolverError::NoCarrierCpi)?;
-    // A live cluster's clock is never before 1970. Read as 0, a negative one
-    // would make the horizon refuse every real order rather than pass one.
-    let now = u64::try_from(Clock::get()?.unix_timestamp).unwrap_or(0);
+    let now = Clock::get()?.unix_timestamp;
     let ctx = BindCtx {
         executor: executor.address(),
         pda: pda.address(),
-        funder: funder.address(),
         pda_ata: pda_ata.address(),
         mint: &mint_pubkey,
         from_program: from_program.address(),
         deposit,
-        min_in_rate: prefix.min_in_rate,
-        min_out_rate: prefix.min_out_rate,
+        min_in_rate: prefix.head.min_in_rate,
+        min_out_rate: prefix.head.min_out_rate,
         now,
-        max_refund_horizon: carrier.max_refund_horizon,
     };
-    let bound = bind(&facts, &ctx, carrier_accounts)?;
+    bind(&facts, &ctx, carrier_accounts)?;
 
     // ---- 6. Rebuild the commitment and verify the PDA ------------------------------------
     let intent = commit_v2(
         program_id,
         funder.address(),
         &mint_pubkey,
-        &bound.terms,
-        prefix.nonce_for_salt(),
+        &facts.terms,
+        prefix.head.nonce,
         executor.address(),
-        prefix.min_in_rate,
-        prefix.min_out_rate,
+        prefix.head.min_in_rate,
+        prefix.head.min_out_rate,
     )?;
 
     if pda.address() != &intent.address {
@@ -178,9 +136,7 @@ pub fn execute_bridge(
     // ---- 7. Custody: the carrier's own account, re-derived from its bytes ----------------
     // Custody is not a header account: `bind` proved this slot holds the account
     // the carrier's own bytes derive, so the snapshot below reads that account.
-    let custody = carrier_accounts
-        .get(bound.custody_slot)
-        .ok_or(IntentSolverError::CarrierAccountMismatch)?;
+    let custody = &carrier_accounts[facts.slots.custody];
 
     // ---- 8. Pre-snapshot the custody balance ---------------------------------------------
     // The escrow token account usually does not exist yet — the carrier creates
@@ -189,14 +145,7 @@ pub fn execute_bridge(
     let pre_spl = read_spl_balance(custody)?;
 
     // ---- 9. Multi-CPI loop ----------------------------------------------------------------
-    invoke_all(
-        rest,
-        &scan,
-        accounts,
-        pda.address(),
-        executor.address(),
-        &pda_signers,
-    )?;
+    invoke_all(&framing, pda.address(), executor.address(), &pda_signers)?;
 
     // ---- 10. Outcome checks: (a) source ATA empty, (b) PDA lamport-free, (c) delta -------
     if read_spl_balance(pda_ata)? != 0 {
@@ -219,7 +168,7 @@ pub fn execute_bridge(
     // have received. The committed share was proven on those bytes in `bind`;
     // this ties them to the value that actually moved, so a route cannot declare
     // one amount and move another.
-    if delta != bound.input_amount {
+    if delta != facts.input_amount {
         return Err(IntentSolverError::CustodyDeltaMismatch.into());
     }
 

@@ -62,7 +62,7 @@ Variants 3–4 are live, unaudited, as a separate bridge-only program
 | Program id | `6Umca78X9UUbNzuAikZXE8p5vwFMvpMdfZ1nLFrsXyMs` |
 | Deployed slot | `454334439` |
 | Binary | 115,648 bytes, sha256 `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c` |
-| Source commit | `d6bdc39`, built with `--no-default-features`; later commits change only docs and comments, so this branch's head builds the same bytes |
+| Source commit | `d6bdc39`, built with `--no-default-features` |
 
 **Production deployments end frozen.** Their upgrade authority is removed, so no key can change the code
 that signs for funded intent PDAs; until then, that authority is a trust assumption. See
@@ -361,19 +361,17 @@ Variants `3`–`4` handle **cross-chain** intents: the vault's tokens leave Sola
 (a cross-chain settlement program) and are delivered on another chain. `execute_bridge` cannot observe
 the destination chain, so it binds the carrier instruction it is about to run. It has six parts:
 
-1. **Carrier-specific CPI decoding.** The CPI section is scanned before anything is invoked, and exactly
-   one top-level CPI must call a registered carrier (CPIs made by companion programs are not
-   inspected). That carrier's decoder (`src/bridge/carriers/`) parses the instruction, checks it
+1. **Carrier CPI decoding.** The CPI section is scanned before anything is invoked, and exactly one
+   top-level CPI must call the lifiIntents settler (CPIs made by companion programs are not
+   inspected). `lifi_intents::decode` (`src/bridge/lifi_intents.rs`) parses the instruction, checks it
    against the carrier's own accounts and pinned constants, and derives the carrier's custody (escrow)
    account.
-2. **`CarrierFacts`.** The decoder's only output (`src/bridge/facts.rs`) and the single interface
-   between carrier modules and the policy: input token and amount, destination terms, promised output,
-   destination-call flag, account slots, custody account, refund recipient, and when the carrier's
-   refund opens. A decoder is given only the carrier's
-   bytes and accounts plus the verified source mint and token program; it is never told which account
-   is the PDA or the executor and never sees the rates.
-3. **Policy bind.** `policy::bind` (`src/bridge/policy.rs`) checks `CarrierFacts` against the intent
-   and the carrier's registry entry, with the same code for every carrier.
+2. **`CarrierFacts`.** The decoder's only output (`src/bridge/policy.rs`) and the single interface
+   between the decoder and the policy: input token and amount, destination terms, promised output,
+   account slots, custody account, and when the carrier's refund opens. The decoder is given only the
+   carrier's bytes and accounts plus the verified source mint and token program; it is never told which
+   account is the PDA or the executor and never sees the rates.
+3. **Policy bind.** `policy::bind` (`src/bridge/policy.rs`) checks `CarrierFacts` against the intent.
 4. **Commitment.** The deposit address is re-derived from the committed fields, with the destination
    terms taken from the decoded carrier bytes, and must equal the `pda` account.
 5. **CPI execution.** Every CPI runs in order, signed by the intent PDA, under
@@ -397,14 +395,13 @@ the destination chain, so it binds the carrier instruction it is about to run. I
 | Deposit address: re-derived from `funder`, mint, `executor`, both rates, the nonce (omitted when perpetual), and the destination chain, recipient and token decoded from the carrier; it must equal `pda` | `InvalidPda` |
 | Executor signature | `MissingRequiredSignature` |
 | Source: `pda_ata` is the PDA's canonical SPL Token / Token-2022 ATA | `WrongTokenProgram`, `InvalidSourceAta` |
-| Carrier: exactly one top-level CPI targets a registered carrier | `NoCarrierCpi`, `MultipleCarrierCpis` |
+| Carrier: exactly one top-level CPI targets the lifiIntents settler | `NoCarrierCpi`, `MultipleCarrierCpis` |
 | Input token: the carrier takes the intent's mint | `CarrierDataMismatch` |
 | Input floor: the carrier takes a non-zero amount, at least the `min_in_rate` share of the vault balance | `BridgeAmountBelowMin` |
 | Output floor: the carrier promises at least `min_out_rate` per unit taken | `BridgeOutputBelowMin` |
 | Carrier accounts: the carrier debits the PDA and `pda_ata`, names the intent's mint and token program, and has the executor as rent payer | `CarrierAccountMismatch` |
 | No destination call | `MalformedCarrierData` |
-| Refund recipient: a carrier refunds an unfilled order to the PDA or `funder`, never the executor (lifiIntents refunds its `user`, which the decoder and the carrier-accounts row already bind to the PDA) | `CarrierDataMismatch` |
-| Refund horizon: the carrier's refund opens at most its registry entry's `max_refund_horizon` after execution (lifiIntents: 3 days) | `BridgeRefundHorizonTooLong` |
+| Refund horizon: the carrier's refund opens at most `lifi_intents::MAX_REFUND_HORIZON` (3 days) after execution | `BridgeRefundHorizonTooLong` |
 | Custody account: the carrier credits the escrow account derived from its own bytes | `CustodyAccountMismatch` |
 | Custody amount: the escrow receives exactly the amount the carrier declared | `CustodyDeltaMismatch` |
 | Drain: `pda_ata` ends empty and the PDA holds no lamports | `FromAtaNotEmpty`, `SolSourcePdaNotDrained` |
@@ -418,7 +415,7 @@ or `executor`) and the recovery destination (`funder`, or its canonical ATA). It
 
 ## Supported carrier: lifiIntents
 
-`lifiIntents` is the only registered carrier (`REGISTERED_CARRIERS` in `src/bridge/carriers/mod.rs`).
+`lifiIntents` is the only supported carrier.
 Every `execute_bridge` must make exactly one CPI to it.
 
 | | |
@@ -429,7 +426,7 @@ Every `execute_bridge` must make exactly one CPI to it.
 | Refund horizon | 3 days, as on EVM (D43). `refund_after` is `expires`: the settler's permissionless `refund` succeeds from that second on. Its `refund_on_non_fill` opens earlier but needs an oracle attestation |
 | Custody | `ATA(order_context, mint, from_program)`, where `order_context = PDA(["order_context", keccak256(borsh(order))])` under the carrier program |
 | Bound inner accounts (0-based, callee not counted) | `0` sponsor = executor, `1` user = intent PDA, `3` user token = `pda_ata`, `4` order_context = PDA derived from the order, `6` escrow = custody, `7` mint = intent mint, `8` token program = `from_program` |
-| Decoder | `src/bridge/carriers/lifi_intents.rs` |
+| Decoder | `lifi_intents::decode` in `src/bridge/lifi_intents.rs` |
 
 Refused by the decoder:
 
@@ -667,18 +664,18 @@ Custom errors (`ProgramError::Custom(N)`):
 | `18` | `SignerNotWritable`            | `refund_foreign` / `refund_foreign_bridge`: the eligible signer selected as SPL rent payer is not writable |
 | `19` | `InvalidBridgeFlags`           | `execute_bridge` / `refund_foreign_bridge`: unknown `flags` bit, or perpetual intent with a non-zero nonce |
 | `20`–`22` | reserved                  | Never raised; the numbers are not reused                                  |
-| `23` | `NoCarrierCpi`                 | `execute_bridge`: no CPI targets a registered carrier                     |
-| `24` | `MultipleCarrierCpis`          | `execute_bridge`: more than one CPI targets a registered carrier          |
+| `23` | `NoCarrierCpi`                 | `execute_bridge`: no CPI targets the lifiIntents settler                    |
+| `24` | `MultipleCarrierCpis`          | `execute_bridge`: more than one CPI targets the lifiIntents settler         |
 | `25` | `UnknownCarrierInstruction`    | `execute_bridge`: carrier data too short, or an undecoded discriminator   |
 | `26` | `MalformedCarrierData`         | `execute_bridge`: carrier payload outside the accepted shape (output count, destination call, context shape, word width, trailing bytes) |
-| `27` | `CarrierDataMismatch`          | `execute_bridge`: a decoded carrier field contradicts the intent (input token, refund recipient), the carrier's own `user` account, its origin chain, or a pinned trust root (oracle, settler) |
+| `27` | `CarrierDataMismatch`          | `execute_bridge`: a decoded carrier field contradicts the intent (input token), the carrier's own `user` account, its origin chain, or a pinned trust root (oracle, settler) |
 | `28` | `CarrierAccountMismatch`       | `execute_bridge`: carrier account count wrong, or a carrier CPI account slot missing or not the required account |
 | `29` | `BridgeAmountBelowMin`         | `execute_bridge`: the carrier takes less than the committed share of the vault balance (`min_in_rate`), or nothing |
 | `30`–`31` | reserved                  | Never raised; the numbers are not reused                                  |
 | `32` | `CustodyAccountMismatch`       | `execute_bridge`: the carrier's custody account is not the one derived from the route |
 | `33` | `CustodyDeltaMismatch`         | `execute_bridge`: custody received a different amount than declared       |
 | `34` | `BridgeOutputBelowMin`         | `execute_bridge`: the carrier promises less destination output per unit taken than the committed rate (`min_out_rate`) |
-| `35` | `BridgeRefundHorizonTooLong`   | `execute_bridge`: the carrier's refund opens later after execution than its registry entry's `max_refund_horizon` |
+| `35` | `BridgeRefundHorizonTooLong`   | `execute_bridge`: the carrier's refund opens later after execution than `lifi_intents::MAX_REFUND_HORIZON` |
 
 Non-custom Solana errors used:
 

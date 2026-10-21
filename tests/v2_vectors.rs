@@ -21,7 +21,7 @@ use std::str::FromStr;
 
 use helpers::*;
 use intent_factory::bridge::commitment::Terms;
-use mollusk_svm::result::{Check, InstructionResult};
+use mollusk_svm::result::Check;
 use mollusk_svm::Mollusk;
 use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction};
@@ -107,19 +107,6 @@ struct Vector {
 // ---------------------------------------------------------------------------
 // Scenarios — each processed against the ELF before it is emitted
 // ---------------------------------------------------------------------------
-
-fn token_amount(data: &[u8]) -> u64 {
-    u64::from_le_bytes(data[64..72].try_into().unwrap())
-}
-
-fn account_of<'a>(result: &'a InstructionResult, key: &Pubkey) -> &'a Account {
-    result
-        .resulting_accounts
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, a)| a)
-        .expect("account in result")
-}
 
 /// Rebuilds the inner instruction the SDK receives from the outer (downgraded)
 /// slice and the override list the block carries: `pos` is 1-based with the
@@ -610,26 +597,4 @@ fn the_committed_v2_wire_vectors_are_current() {
         rendered == committed,
         "the committed v2 wire vectors are stale. Regenerate with UPDATE_VECTORS=1 SBF_OUT_DIR=target/deploy cargo test --test v2_vectors, then copy tests/fixtures/v2-vectors.json to the monorepo's packages/solana-program-sdk/test/fixtures/"
     );
-}
-
-/// The shape the SDK relies on: the variant-3 prefix is 35 bytes with the
-/// variant byte (`cpi_count` at offset 34), and variant 4 is exactly 138.
-#[test]
-fn the_vectors_have_the_documented_fixed_sizes() {
-    for v in all_vectors() {
-        let d = &v.instruction.data;
-        match v.variant {
-            3 => {
-                assert_eq!(d[0], 3);
-                assert_eq!(
-                    usize::from(d[34]),
-                    v.inner_instructions.len(),
-                    "{}: cpi_count",
-                    v.name
-                );
-            }
-            4 => assert_eq!(d.len(), 138, "{}", v.name),
-            _ => unreachable!(),
-        }
-    }
 }

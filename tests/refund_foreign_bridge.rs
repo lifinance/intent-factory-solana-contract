@@ -314,19 +314,6 @@ impl Recovery {
     }
 }
 
-fn token_amount(data: &[u8]) -> u64 {
-    u64::from_le_bytes(data[64..72].try_into().unwrap())
-}
-
-fn account_of<'a>(result: &'a mollusk_svm::result::InstructionResult, key: &Pubkey) -> &'a Account {
-    result
-        .resulting_accounts
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, a)| a)
-        .expect("account in result")
-}
-
 // ---------------------------------------------------------------------------
 // The core property: the terms are proven by derivation, not by comparison
 // ---------------------------------------------------------------------------
@@ -388,73 +375,46 @@ fn sol_lamports_are_untouched_when_the_terms_are_wrong() {
     assert_eq!(account_of(&result, &pda).lamports, before);
 }
 
+/// Every commitment input is bound: a wrong value on the wire derives another
+/// address. The rates and bound mint are pure hash inputs on this path — never
+/// enforced, always bound: there is no delivery here to measure them against.
 #[test]
-fn a_different_recipient_derives_a_different_address() {
-    let mut recovery = Recovery::spl();
-    recovery.wire_terms = Some(Terms {
-        recipient: evm_word([0xEE; 20]),
-        ..recovery.committed_terms
-    });
-    recovery.expect_err(IntentSolverError::InvalidPda);
-}
-
-#[test]
-fn a_different_destination_chain_derives_a_different_address() {
-    let mut recovery = Recovery::spl();
-    recovery.wire_terms = Some(Terms {
-        dest_chain_id: 42161,
-        ..recovery.committed_terms
-    });
-    recovery.expect_err(IntentSolverError::InvalidPda);
-}
-
-#[test]
-fn a_different_destination_token_derives_a_different_address() {
-    let mut recovery = Recovery::spl();
-    recovery.wire_terms = Some(Terms {
-        dest_token: evm_word([0xAB; 20]),
-        ..recovery.committed_terms
-    });
-    recovery.expect_err(IntentSolverError::InvalidPda);
-}
-
-#[test]
-fn a_different_nonce_derives_a_different_address() {
-    let mut recovery = Recovery::spl();
-    recovery.wire_nonce = Some(NONCE + 1);
-    recovery.expect_err(IntentSolverError::InvalidPda);
-}
-
-#[test]
-fn flipping_the_perpetual_flag_derives_a_different_address() {
-    let mut recovery = Recovery::spl();
-    recovery.wire_flags = Some(1);
-    recovery.wire_nonce = Some(0);
-    recovery.expect_err(IntentSolverError::InvalidPda);
-}
-
-/// `min_in_rate` is a pure hash input on this path — never enforced, always
-/// bound: there is no delivery here to measure it against.
-#[test]
-fn a_different_min_in_rate_derives_a_different_address() {
-    let mut recovery = Recovery::spl();
-    recovery.wire_min_in_rate = Some(recovery.min_in_rate + 1);
-    recovery.expect_err(IntentSolverError::InvalidPda);
-}
-
-/// And `min_out_rate`, for the same reason: the refund path measures no delivery.
-#[test]
-fn a_different_min_out_rate_derives_a_different_address() {
-    let mut recovery = Recovery::spl();
-    recovery.wire_min_out_rate = Some(recovery.min_out_rate + 1);
-    recovery.expect_err(IntentSolverError::InvalidPda);
-}
-
-#[test]
-fn a_different_bound_mint_derives_a_different_address() {
-    let mut recovery = Recovery::spl();
-    recovery.wire_bound_mint = Some(Pubkey::new_unique());
-    recovery.expect_err(IntentSolverError::InvalidPda);
+fn a_tampered_commitment_derives_a_different_address() {
+    type Tamper = (&'static str, fn(&mut Recovery));
+    let cases: [Tamper; 7] = [
+        ("destination chain", |r| {
+            r.wire_terms = Some(Terms {
+                dest_chain_id: 42161,
+                ..r.committed_terms
+            })
+        }),
+        ("destination token", |r| {
+            r.wire_terms = Some(Terms {
+                dest_token: evm_word([0xAB; 20]),
+                ..r.committed_terms
+            })
+        }),
+        ("nonce", |r| r.wire_nonce = Some(NONCE + 1)),
+        ("perpetual flag", |r| {
+            r.wire_flags = Some(1);
+            r.wire_nonce = Some(0);
+        }),
+        ("min-in rate", |r| {
+            r.wire_min_in_rate = Some(r.min_in_rate + 1)
+        }),
+        ("min-out rate", |r| {
+            r.wire_min_out_rate = Some(r.min_out_rate + 1)
+        }),
+        ("bound mint", |r| {
+            r.wire_bound_mint = Some(Pubkey::new_unique())
+        }),
+    ];
+    for (name, tamper) in cases {
+        eprintln!("tamper: {name}");
+        let mut r = Recovery::spl();
+        tamper(&mut r);
+        r.expect_err(IntentSolverError::InvalidPda);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -759,39 +719,8 @@ fn rejects_trailing_bytes() {
 
 #[test]
 fn rejects_every_truncation() {
-    let recovery = Recovery::sol();
-    let pda = recovery.pda();
-    let full = recovery.data();
-    let mollusk = Mollusk::new(&recovery.program_id, "intent_factory");
-
-    for width in 1..full.len() {
-        let ix = build_refund_foreign_bridge_sol_instruction(
-            recovery.program_id,
-            recovery.executor,
-            pda,
-            recovery.funder,
-            false,
-            true,
-            full[..width].to_vec(),
-        );
-        let accounts = vec![
-            (recovery.executor, empty_account()),
-            (
-                pda,
-                Account::new(1_500_000, 0, &solana_sdk_ids::system_program::ID),
-            ),
-            (recovery.funder, empty_account()),
-            (
-                solana_sdk_ids::system_program::ID,
-                executable_system_program_account(),
-            ),
-        ];
-        let result = mollusk.process_instruction(&ix, &accounts);
-        assert!(
-            result.program_result.is_err(),
-            "a {width}-byte payload was accepted"
-        );
-    }
+    let (mollusk, ix, accounts, _, _) = Recovery::sol().build();
+    assert_every_truncation_refused(&mollusk, &ix, &accounts);
 }
 
 #[test]
@@ -886,19 +815,6 @@ fn rejects_a_destination_spoof_by_the_executor() {
         &[Check::err(ProgramError::Custom(
             IntentSolverError::InvalidDestinationAta as u32,
         ))],
-    );
-}
-
-fn assert_refused(
-    mollusk: &Mollusk,
-    ix: &Instruction,
-    accounts: &[(Pubkey, Account)],
-    error: IntentSolverError,
-) {
-    mollusk.process_and_validate_instruction(
-        ix,
-        accounts,
-        &[Check::err(ProgramError::Custom(error as u32))],
     );
 }
 
@@ -1005,16 +921,7 @@ fn rejects_a_wrong_memo_program() {
 fn rejects_every_short_account_list() {
     for recovery in [Recovery::spl(), Recovery::sol()] {
         let (mollusk, ix, accounts, _, _) = recovery.build();
-        for n in 0..ix.accounts.len() {
-            let mut short = ix.clone();
-            short.accounts.truncate(n);
-            assert_refused(
-                &mollusk,
-                &short,
-                &accounts,
-                IntentSolverError::NotEnoughAccounts,
-            );
-        }
+        assert_every_short_account_list_refused(&mollusk, &ix, &accounts);
     }
 }
 
