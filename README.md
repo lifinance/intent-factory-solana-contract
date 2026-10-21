@@ -59,10 +59,10 @@ Variants 3–4 are live, unaudited, as a separate bridge-only program
 
 | | |
 |---|---|
-| Program id | `6Umca78X9UUbNzuAikZXE8p5vwFMvpMdfZ1nLFrsXyMs` |
-| Deployed slot | `454334439` |
-| Binary | 115,648 bytes, sha256 `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c` |
-| Source commit | `d6bdc39`, built with `--no-default-features` |
+| Program id | `B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P` |
+| Deployed slot | `459261788` (2026-10-20) |
+| Binary | 58,464 bytes, sha256 `4fa9ba1f411a7de8bfab8f002dade8aef5edbf285387afa1b3a2dc85fe4bbadd` |
+| Source commit | `a5e3fd3` (tag `v2.0.0-rc2`; PR #5 squashed, tree-identical to `2dd5269`), built with `--no-default-features` |
 
 **Production deployments end frozen.** Their upgrade authority is removed, so no key can change the code
 that signs for funded intent PDAs; until then, that authority is a trust assumption. See

@@ -55,6 +55,12 @@ shasum -a 256 target/deploy-bridge/intent_factory.so
 | Audited v1, at `9c4b661` | 107,408 | `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f` |
 | Full, at `d6bdc39` | 142,344 | `247bd5e157089723a12935b820f6b374f583e033feb9aae2c94e0fa9abc093c0` |
 | Bridge-only, at `d6bdc39` | 115,648 | `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c` |
+| Full, at `a5e3fd3` (tag `v2.0.0-rc2`) | 139,448 | `ab80769d94541b81c9c30b14e53236dff45b74acb8a0e31231831b31e97da21f` |
+| Bridge-only, at `a5e3fd3` (tag `v2.0.0-rc2`) | 58,464 | `4fa9ba1f411a7de8bfab8f002dade8aef5edbf285387afa1b3a2dc85fe4bbadd` |
+
+`a5e3fd3` is PR #5 (the sha256 syscall, one-carrier and slice-parsing simplification) squashed onto this
+branch on 2026-10-21; its tree is identical to #5's head `2dd5269`, and a clean worktree of either commit
+rebuilds both artifacts byte-identical (verified 2026-10-21 with rustc 1.89.0 and platform-tools v1.52).
 
 **Both configurations write the same path**, `target/deploy/intent_factory.so`, so move the
 bridge-only artifact aside as above and check the sha256 before every deploy. The `v1` cargo feature
@@ -63,14 +69,14 @@ only compiles variants `0`–`2` in or out; no source file is edited.
 Run the suites against the bridge-only ELF rather than trusting the flag:
 
 ```bash
-SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 65 pass
-SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 44 pass, 1 expected failure
+SBF_OUT_DIR=target/deploy-bridge cargo test --test execute_bridge          # 59 pass
+SBF_OUT_DIR=target/deploy-bridge cargo test --test refund_foreign_bridge   # 37 pass, 1 expected failure
 SBF_OUT_DIR=target/deploy-bridge cargo test --test execute                 # must fail
 ```
 
 The expected failure is `a_v2_intent_is_not_reachable_by_variant_2`: it asserts `InvalidPda`, and the
 bridge-only ELF answers `InvalidInstructionData` because variant 2 is not compiled in. The test is
-written for the full build, where the whole suite passes (298 tests).
+written for the full build, where the whole suite passes (268 tests at `2dd5269`; 298 at `d6bdc39`).
 
 ## The audited program, `CfNgJS…`
 
@@ -398,17 +404,22 @@ with a hook program set. Rehearse on devnet first.
 
 | | |
 |---|---|
-| Program id | `6Umca78X9UUbNzuAikZXE8p5vwFMvpMdfZ1nLFrsXyMs` |
-| ProgramData address | `7QSG3WpGJ6RQ5SMSmdcfjJPszx2Y5irDHaNJDxiDwPS4` |
-| Deployed | slot `454334439`, 2026-10-07, signature `3v9ArS2piKHnRbia4Wnxa2S6qMqdvq42R2jTGsM1snNqFMxpWdrS8gCB9G9Jxr3EoiwqKYGgqHKUTQLpuhZEVsDQ` |
-| Bytes | the bridge-only build of `d6bdc39` in [Builds](#builds): 115,648 bytes, sha256 `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c`, exact fit, byte-identical on chain |
+| Program id | `B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P` |
+| ProgramData address | `DkHWkPUHWaoujVKxiUwrFVamnJqSW6vTMgD7de972LNm` |
+| Deployed | slot `459261788`, 2026-10-20 14:23:15 UTC, signature `fXzxMfhkWBfc7CLr14eRSMVaaUKWgbfFgg6gBBkzBUNRKZXdpxgZAhFytADDetavvcF7QRQhCgQTLo5d3VbT6zv` |
+| Bytes | the bridge-only build of `a5e3fd3` (tag `v2.0.0-rc2`, tree-identical to `2dd5269`) in [Builds](#builds): 58,464 bytes, sha256 `4fa9ba1f411a7de8bfab8f002dade8aef5edbf285387afa1b3a2dc85fe4bbadd`, exact fit, dump byte-identical on 2026-10-21 |
 | Upgrade authority | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy`, an open decision (see [Bridge program authority](#bridge-program-authority)) |
-| Program keypair | `deploy-keys/intent_factory-bridge-6-keypair.json` (gitignored) |
-| Held in ProgramData | 0.58837068 SOL, recoverable via close |
+| Program keypair | `deploy-keys/intent_factory-bridge-7-keypair.json` (gitignored) |
+| Held in ProgramData | 0.29787596 SOL at 5080 lamports per byte, recoverable via close |
 
-It replaced `5fXnAjoWPjxoJH7DXvu8ZoBn1tGqrVKqm2CGN6yzLAZh`, the bridge-only build of `7654c75`, closed in
-slot `454333668` (signature `cCoc45rmWNjPEww2bctkENPWD1zR7FR9DXiUDdbbjraCjHRsGqLoqseQERKAaQsuRJuM8fBaL3FVx4KVkWR6z4r`)
-after every bundle minted against it was confirmed to hold no lamports and no token account.
+It replaced `6Umca78X9UUbNzuAikZXE8p5vwFMvpMdfZ1nLFrsXyMs`, the bridge-only build of `d6bdc39` (115,648
+bytes, `762cc4cf…`, slot `454334439`, ProgramData `7QSG3WpGJ6RQ5SMSmdcfjJPszx2Y5irDHaNJDxiDwPS4`), closed in
+slot `459261343` (2026-10-20 14:21:37 UTC, signature
+`39xDwwKo7F1XudYGTTUZMRXajNZBsU4qaHKiWDrQZ1wNbg7J8BCV9Ykdnm4umxeqfr8ZpkAJiqdvDdRtQBTow2df`) after the five
+bundles minted against it (two `COMPLETED`, three unfunded `EXPIRED`) were confirmed to hold no lamports and
+no token account. `6Umca78X…` had itself replaced
+`5fXnAjoWPjxoJH7DXvu8ZoBn1tGqrVKqm2CGN6yzLAZh`, the bridge-only build of `7654c75`, closed in slot
+`454333668` (signature `cCoc45rmWNjPEww2bctkENPWD1zR7FR9DXiUDdbbjraCjHRsGqLoqseQERKAaQsuRJuM8fBaL3FVx4KVkWR6z4r`).
 
 ### Deploy a bridge-only program
 
@@ -495,7 +506,7 @@ program moved its authority off that key for this reason (see [Authority transfe
 To do the same here:
 
 ```bash
-solana program set-upgrade-authority 6Umca78X9UUbNzuAikZXE8p5vwFMvpMdfZ1nLFrsXyMs \
+solana program set-upgrade-authority B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P \
   --new-upgrade-authority 6kSVPt33de1WyPWsUvKrQirYVpHdTQDAQYkShuUboijB \
   -u mainnet-beta
 ```
