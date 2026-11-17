@@ -31,7 +31,7 @@ Toolchains: host Rust 1.89.0 (pinned by `rust-toolchain.toml`) and Agave/Solana 
 ```bash
 cargo build-sbf                              # builds target/deploy/intent_factory.so
 SBF_OUT_DIR=target/deploy cargo test         # mollusk-svm runs the compiled .so, so build first
-cargo fmt --check
+cargo fmt --check                            # reports existing diffs in src/ today
 cargo clippy
 ```
 
@@ -39,9 +39,10 @@ No env file: the program reads no environment variables, and the tests need only
 
 ## Conventions
 
-- The deployed program is anchored on its binary hash, not on commit ids. Any change under `src/`
-  changes the bytes, so it needs a new audit and redeploy decision by the owner; keep docs and
-  test changes separate from program changes.
+- The deployed program is anchored on its binary hash, not on commit ids. A change to code that is
+  compiled into the on-chain binary (everything under `src/` except the host-only
+  `src/parser_mirror.rs`) changes the bytes, so it needs a new audit and redeploy decision by the
+  owner; keep docs and test changes separate from program changes.
 - `src/parser_mirror.rs` must stay a faithful copy of the inlined parser in
   `src/instructions/execute.rs`; update both together.
 - Read the README "Known limitation" and "Executor trust model" sections before changing
