@@ -56,11 +56,11 @@ shasum -a 256 target/deploy-bridge/intent_factory.so
 | Full, at `d6bdc39` | 142,344 | `247bd5e157089723a12935b820f6b374f583e033feb9aae2c94e0fa9abc093c0` |
 | Bridge-only, at `d6bdc39` | 115,648 | `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c` |
 | Full, at `a5e3fd3` (tag `v2.0.0-rc2`) | 139,448 | `ab80769d94541b81c9c30b14e53236dff45b74acb8a0e31231831b31e97da21f` |
-| Bridge-only, at `a5e3fd3` (tag `v2.0.0-rc2`) | 58,464 | `4fa9ba1f411a7de8bfab8f002dade8aef5edbf285387afa1b3a2dc85fe4bbadd` |
+| Bridge-only, at `a5e3fd3` (tag `v2.0.0-rc2`), [verifiable build](#verifiable-build) | 58,464 | `3af916951bc08dfb0d5c0fccdf5909f4990ace3a0bd6864a50c9435d11542e37` |
 
 `a5e3fd3` is PR #5 (the sha256 syscall, one-carrier and slice-parsing simplification) squashed onto this
 branch on 2026-10-21; its tree is identical to #5's head `2dd5269`, and a clean worktree of either commit
-rebuilds both artifacts byte-identical (verified 2026-10-21 with rustc 1.89.0 and platform-tools v1.52).
+rebuilds both native artifacts byte-identical (verified 2026-10-21 with rustc 1.89.0 and platform-tools v1.52).
 
 **Both configurations write the same path**, `target/deploy/intent_factory.so`, so move the
 bridge-only artifact aside as above and check the sha256 before every deploy. The `v1` cargo feature
@@ -77,6 +77,27 @@ SBF_OUT_DIR=target/deploy-bridge cargo test --test execute                 # mus
 The expected failure is `a_v2_intent_is_not_reachable_by_variant_2`: it asserts `InvalidPda`, and the
 bridge-only ELF answers `InvalidInstructionData` because variant 2 is not compiled in. The test is
 written for the full build, where the whole suite passes (268 tests at `2dd5269`; 298 at `d6bdc39`).
+
+### Verifiable build
+
+The deployed bridge-only program is built in the pinned Docker image that OtterSec's verifier replays, so
+anyone can rebuild it from the public repo and match the on-chain bytes. A native build does not reproduce
+those bytes: the macOS platform-tools embed a `/Users/runner/…` standard-library path where the Linux image
+embeds `/home/runner/…`, which shifts 562 bytes. A native bridge-only build of `a5e3fd3` on macOS hashes
+to `4fa9ba1f…`.
+
+```bash
+# the mount path must be absolute: solana-verify 0.5.2 strips every "." from a relative one
+solana-verify build \
+  -b solanafoundation/solana-verifiable-build@sha256:f6b78c98ddb1774af9cf1b5ca00ccff4dac002eded106b4d44560c2c6be4188d \
+  --library-name intent_factory "$PWD" -- --no-default-features
+shasum -a 256 target/deploy/intent_factory.so          # 3af91695… at a5e3fd3
+solana-verify get-executable-hash target/deploy/intent_factory.so   # 0b6156b4… at a5e3fd3
+```
+
+The image is Agave 3.1.14 with platform-tools v1.52, the same toolchain as a native build. `solana-verify`
+hashes the program with trailing zero bytes stripped, so its hash differs from `shasum`; compare like with like.
+Run the suites above against this ELF with `SBF_OUT_DIR=target/deploy` before deploying it.
 
 ## The audited program, `CfNgJS…`
 
@@ -407,7 +428,9 @@ with a hook program set. Rehearse on devnet first.
 | Program id | `B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P` |
 | ProgramData address | `DkHWkPUHWaoujVKxiUwrFVamnJqSW6vTMgD7de972LNm` |
 | Deployed | slot `459261788`, 2026-10-20 14:23:15 UTC, signature `fXzxMfhkWBfc7CLr14eRSMVaaUKWgbfFgg6gBBkzBUNRKZXdpxgZAhFytADDetavvcF7QRQhCgQTLo5d3VbT6zv` |
-| Bytes | the bridge-only build of `a5e3fd3` (tag `v2.0.0-rc2`, tree-identical to `2dd5269`) in [Builds](#builds): 58,464 bytes, sha256 `4fa9ba1f411a7de8bfab8f002dade8aef5edbf285387afa1b3a2dc85fe4bbadd`, exact fit, dump byte-identical on 2026-10-21 |
+| Upgraded in place | slot `470619011`, 2026-11-17 17:33:48 UTC, signature `j3FCAsXCsoAwibH7mmNvWLiPd8EUgn9NCvMh9xoin8xqzv4Tbzav9ErfqQmDTYfyAKEaD596q6zqauZhh59AAFk`, from the native macOS build of the same commit (`4fa9ba1f…`) to the verifiable one; same size, so no extend |
+| Bytes | the [verifiable build](#verifiable-build) of `a5e3fd3` (tag `v2.0.0-rc2`, tree-identical to `2dd5269`), bridge-only: 58,464 bytes, sha256 `3af916951bc08dfb0d5c0fccdf5909f4990ace3a0bd6864a50c9435d11542e37`, exact fit, dump byte-identical on 2026-11-17 |
+| Verified build | [OtterSec, verified 2026-11-17](https://verify.osec.io/status/B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P) against `a5e3fd3`: on-chain and rebuilt hash `0b6156b4a46a72f0fa52f1adc5cd9d41a52dd98312dddfe36ebbf3e3c26eb9bd`; verify PDA `3i2RHv854L19gBWTiQH9oCKw5bAennhe1rogpz6Z591j`, signed by the upgrade authority |
 | Upgrade authority | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy`, an open decision (see [Bridge program authority](#bridge-program-authority)) |
 | Program keypair | `deploy-keys/intent_factory-bridge-7-keypair.json` (gitignored) |
 | Held in ProgramData | 0.29787596 SOL at 5080 lamports per byte, recoverable via close |
@@ -464,6 +487,10 @@ first, signed and paid by the authority (see
 [point 1](#1-extend-is-signed-and-paid-by-the-upgrade-authority)), and the payer must fund a full-size
 buffer until the upgrade lands.
 
+Deploy the [verifiable build](#verifiable-build), never a native one, and re-verify after the upgrade
+lands: the verify PDA records the deployed slot, so an upgrade leaves the program unverified until it is
+re-uploaded.
+
 ### Verify a bridge-only deployment
 
 ```bash
@@ -475,6 +502,20 @@ head -c <artifact bytes> /tmp/onchain.so | shasum -a 256
 The hash must equal the artifact's; an exact-fit account dumps the artifact alone, and an extended one
 is zero-padded after it. `Authority` must not read `none`, or the program can never be upgraded or
 closed.
+
+To publish the verification, the upgrade authority uploads the verify PDA and OtterSec rebuilds the
+program from the public repo. `verify-from-repo` first rebuilds locally and refuses to upload on a hash
+mismatch:
+
+```bash
+solana-verify verify-from-repo -u <paid-rpc-url> -k <upgrade authority keypair> \
+  --program-id <program id> --commit-hash <full commit hash> --library-name intent_factory \
+  -b solanafoundation/solana-verifiable-build@sha256:f6b78c98ddb1774af9cf1b5ca00ccff4dac002eded106b4d44560c2c6be4188d \
+  https://github.com/lifinance/intent-factory-solana-contract -- --no-default-features
+solana-verify remote submit-job -u <paid-rpc-url> --program-id <program id> --uploader <upgrade authority>
+```
+
+The status is public at `https://verify.osec.io/status/<program id>`.
 
 ### Close a bridge-only program
 
@@ -512,7 +553,9 @@ solana program set-upgrade-authority B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4
 ```
 
 The checked form requires the incoming key to sign, so restore it from 1Password first; it needs no
-SOL of its own, since `FWBFaryt…` pays. Either key is interim: a production bridge program ends frozen
+SOL of its own, since `FWBFaryt…` pays. The verify PDA is keyed by its signer, so after the transfer
+the new authority re-uploads it and resubmits the job (about 0.003 SOL of rent, paid by that key), and
+`solana-verify close` returns the old PDA's rent to `FWBFaryt…`. Either key is interim: a production bridge program ends frozen
 (see [Production deployments are frozen](#production-deployments-are-frozen)).
 
 ## Changing what a v2 address commits to

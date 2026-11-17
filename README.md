@@ -60,9 +60,10 @@ Variants 3–4 are live, unaudited, as a separate bridge-only program
 | | |
 |---|---|
 | Program id | `B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P` |
-| Deployed slot | `459261788` (2026-10-20) |
-| Binary | 58,464 bytes, sha256 `4fa9ba1f411a7de8bfab8f002dade8aef5edbf285387afa1b3a2dc85fe4bbadd` |
+| Deployed slot | `470619011` (2026-11-17, upgraded in place; first deployed in `459261788`) |
+| Binary | 58,464 bytes, sha256 `3af916951bc08dfb0d5c0fccdf5909f4990ace3a0bd6864a50c9435d11542e37` ([verifiable build](./DEPLOY.md#verifiable-build)) |
 | Source commit | `a5e3fd3` (tag `v2.0.0-rc2`; PR #5 squashed, tree-identical to `2dd5269`), built with `--no-default-features` |
+| Verified build | [OtterSec](https://verify.osec.io/status/B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P), 2026-11-17 |
 
 **Production deployments end frozen.** Their upgrade authority is removed, so no key can change the code
 that signs for funded intent PDAs; until then, that authority is a trust assumption. See
@@ -833,6 +834,7 @@ Key points:
 
 - Unlike in-process harnesses, `mollusk-svm` executes compiled SBF ELF artifacts (`.so`), so `cargo test` requires a prior `cargo build-sbf` and `SBF_OUT_DIR` pointing at the compiled program binary.
 - `cargo build-sbf` does **not** use your host Rust toolchain — it uses the `rustc` bundled in its platform-tools. Verify with `cargo build-sbf --version` (expect `platform-tools v1.52`).
+- A native build is for development and tests. The deployed bridge-only binary comes from the Docker [verifiable build](./DEPLOY.md#verifiable-build), because a native macOS build embeds a different standard-library path and hashes differently.
 - `pinocchio` is used with `features = ["alloc", "cpi", "copy"]`, so `src/lib.rs` uses the convenience `entrypoint!` macro, which installs the default heap allocator and panic handler. The heap allocator is required: `execute` allocates a `Vec` for the inner CPI account metas.
 
 Validated environment: macOS 13.7.8 (Apple Silicon / `arm64`). Linux `x86_64` works with the same toolchain versions.
