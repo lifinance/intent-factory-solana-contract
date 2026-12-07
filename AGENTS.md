@@ -7,7 +7,8 @@ instructions, dispatched on the first byte of instruction data in `src/lib.rs`: 
 
 ## Ownership
 
-API Expansion squad, reviewer Daniela (`@melianessa`). Review channel: `#dev-sc-review`.
+API Expansion squad, reviewers Daniela (`@melianessa`) and Joao (`@jamado95`).
+Review channel: `#dev-sc-review`.
 
 ## Layout
 
