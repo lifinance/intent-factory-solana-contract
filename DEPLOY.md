@@ -11,8 +11,9 @@ mainnet through either. Both options are supported:
 **The choice does not change the audit scope.** Both builds compile the same source for variants
 `3`–`4`: `src/bridge/`, `src/instructions/execute_bridge.rs`, `src/instructions/refund_foreign_bridge.rs`,
 error codes 19–35 and their dispatcher arms, plus their calls into the audited `src/helpers.rs`, which
-is unchanged. That source is the audit scope for this addition. Variants `0`–`2` are covered by the
-Pashov audit, and their source is unchanged.
+is unchanged. That source is the scope of the second Pashov review (October 2026, one Informational
+finding, acknowledged without a program change; tag `v2.0.0-audited` at `a5e3fd3`). Variants `0`–`2` are
+covered by the first review, and their source is unchanged.
 
 A v2 deposit address commits to the program id, so a bundle can only be executed or refunded by the
 program it was minted against. The services read a single `SOLANA_PROGRAM_ID`, so under option B an
@@ -53,10 +54,11 @@ shasum -a 256 target/deploy-bridge/intent_factory.so
 | Build | Bytes | sha256 |
 | --- | --- | --- |
 | Audited v1, at `9c4b661` | 107,408 | `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f` |
+| Audited v1 source at `39e0536`, [verifiable build](#verifiable-build) | 107,408 | `48635b39eca8e393da4b00bc3ae888aa38a0183fa4cda296fb6020a687612e5b` |
 | Full, at `d6bdc39` | 142,344 | `247bd5e157089723a12935b820f6b374f583e033feb9aae2c94e0fa9abc093c0` |
 | Bridge-only, at `d6bdc39` | 115,648 | `762cc4cf918066e377b7632403855be5b2149e6a97c17da09aa55c8eabb9172c` |
-| Full, at `a5e3fd3` (tag `v2.0.0-rc2`) | 139,448 | `ab80769d94541b81c9c30b14e53236dff45b74acb8a0e31231831b31e97da21f` |
-| Bridge-only, at `a5e3fd3` (tag `v2.0.0-rc2`), [verifiable build](#verifiable-build) | 58,464 | `3af916951bc08dfb0d5c0fccdf5909f4990ace3a0bd6864a50c9435d11542e37` |
+| Full, at `a5e3fd3` (tags `v2.0.0-audited`, `v2.0.0-rc2`) | 139,448 | `ab80769d94541b81c9c30b14e53236dff45b74acb8a0e31231831b31e97da21f` |
+| Bridge-only, at `a5e3fd3` (tags `v2.0.0-audited`, `v2.0.0-rc2`), [verifiable build](#verifiable-build) | 58,464 | `3af916951bc08dfb0d5c0fccdf5909f4990ace3a0bd6864a50c9435d11542e37` |
 
 `a5e3fd3` is PR #5 (the sha256 syscall, one-carrier and slice-parsing simplification) squashed onto this
 branch on 2026-10-21; its tree is identical to #5's head `2dd5269`, and a clean worktree of either commit
@@ -80,8 +82,9 @@ written for the full build, where the whole suite passes (268 tests at `2dd5269`
 
 ### Verifiable build
 
-The deployed bridge-only program is built in the pinned Docker image that OtterSec's verifier replays, so
-anyone can rebuild it from the public repo and match the on-chain bytes. A native build does not reproduce
+Both deployed programs are built in the pinned Docker image that OtterSec's verifier replays, so
+anyone can rebuild them from the public repo and match the on-chain bytes. The commands below are the
+bridge-only program's. A native build does not reproduce
 those bytes: the macOS platform-tools embed a `/Users/runner/…` standard-library path where the Linux image
 embeds `/home/runner/…`, which shifts 562 bytes. A native bridge-only build of `a5e3fd3` on macOS hashes
 to `4fa9ba1f…`.
@@ -99,6 +102,11 @@ The image is Agave 3.1.14 with platform-tools v1.52, the same toolchain as a nat
 hashes the program with trailing zero bytes stripped, so its hash differs from `shasum`; compare like with like.
 Run the suites above against this ELF with `SBF_OUT_DIR=target/deploy` before deploying it.
 
+The audited program is built the same way from `39e0536` (tag `v1.0.0-deployed`), without the trailing
+`-- --no-default-features` because that commit has no `v1` feature: 107,408 bytes, sha256 `48635b39…`,
+`solana-verify` hash `c9c77ac22e9ec2826bb582e8994984aa88ee2a23a5f1166f075a4d6205c9690e`. The native macOS
+build of that commit is the audited `62fc710f…`; 289 bytes differ, for the same reason.
+
 ## The audited program, `CfNgJS…`
 
 Exact-fit deployment that retains an upgrade authority, so the rent can be
@@ -115,7 +123,7 @@ reclaimed later via `solana program close`.
 | Size | 107,408 bytes |
 | sha256 | `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f` |
 | Cost | ~0.7505 SOL (0.74990520 rent + ~0.0006 fees) |
-| Recoverable on close | 0.74876376 SOL |
+| Recoverable on close | 0.74876376 SOL at deploy; 0.54651148 SOL since the 2026-11-23 upgrade |
 
 The previous program `C7C5fc8hzgCgALKcvKP9sCp2vmDBAPdTQ7L9NeVuMPoH` is immutable
 (`Authority: none`) and its 0.73818456 SOL is permanently locked. That is the
@@ -137,7 +145,10 @@ Deployed to mainnet in slot `440095082`, verified 2026-08-18.
 | Merged to | cherry-picked onto `feat/add-intent-factory-program` (now `main`) and squash-merged via PR #2 (`22b859d`); rebuilds byte-identical |
 | Reproducible | clean build of that commit yields the same sha256 |
 | Actual cost | 0.750500498 SOL |
-| Held in ProgramData | 0.74876376 SOL, recoverable via close |
+| Upgraded in place | slot `472991607`, 2026-11-23 15:23:56 UTC, signature `wtEzzt5jGFEDkAMW1oqsjn5rGQWp88nBJGEewU7JKyWwhJhdNThMHAVeDTMntKAdGZ53CV3fKEKSeud5rzpqhYQ`, from the native build to the [verifiable build](#verifiable-build) of the same commit; same size, so no extend |
+| Bytes since the upgrade | 107,408 bytes, sha256 `48635b39eca8e393da4b00bc3ae888aa38a0183fa4cda296fb6020a687612e5b`, dump byte-identical on 2026-12-14 |
+| Verified build | [OtterSec, verified 2026-11-23](https://verify.osec.io/status/CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz) against `39e0536`: on-chain and rebuilt hash `c9c77ac22e9ec2826bb582e8994984aa88ee2a23a5f1166f075a4d6205c9690e`; verify PDA `7qChqTPtp8fUw2bv7jSr9LXr7YY19162Cx8ai2mjJaM6`, signed by the upgrade authority |
+| Held in ProgramData | 0.54651148 SOL, recoverable via close (0.74876376 SOL before the upgrade) |
 
 The predecessor `C7C5fc8hzgCgALKcvKP9sCp2vmDBAPdTQ7L9NeVuMPoH` remains live and
 immutable. It still serves the pre-fix refund path, so route traffic to the new
@@ -158,11 +169,11 @@ program. The new authority is a dedicated key held in 1Password only.
 | Slot | `443943473`, 2026-09-03 10:02:51 UTC |
 | Signature | `4Q7qsvJDt96muHAu7ab6HRBSDSkditiJY6DmWUXqA9pts7VM1rH5kRstsr8ASPXoMiexyXvfckTdXZyNjMxANnoQ` |
 | Fee | 10,000 lamports |
-| Code | untouched — `Last Deployed In Slot` still `440095082`, sha256 unchanged |
+| Code | untouched by the transfer — `Last Deployed In Slot` stayed `440095082`, sha256 unchanged |
 
-The program has never been upgraded. Exactly two transactions have ever touched
-ProgramData — the deploy and this authority change — which is the full audit
-trail:
+Three transactions have touched ProgramData — the deploy, this authority change,
+and the 2026-11-23 upgrade to the verifiable build of the same commit — which is
+the full audit trail:
 
 ```bash
 solana program show CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz -u mainnet-beta
@@ -294,7 +305,9 @@ artifact and that the authority survived unchanged.
 
 The audited 107,408-byte artifact rebuilds from `9c4b661` and still hashes
 `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f`, verified
-2026-09-21. It is both the rehearsal input and the rollback artifact.
+2026-09-21. It is the rehearsal input. Since 2026-11-23 the deployed bytes are the
+verifiable build (`48635b39…`), which is the rollback artifact for an upgrade made
+from now on.
 
 ## Deploy
 
@@ -402,7 +415,7 @@ inert once the program is frozen, since freezing makes `close` impossible.
 ## Freeze (planned)
 
 Freezing is `--final` instead of `--new-upgrade-authority`, signed by the current
-authority. It is irreversible and **forfeits the 0.74876376 SOL permanently**,
+authority. It is irreversible and **forfeits the 0.54651148 SOL permanently**,
 since `close` requires an authority — the same outcome as `C7C5…MPoH`, chosen
 deliberately rather than by accident. It also makes two documented limitations
 permanent: audit L-01 (fee-bearing Token-2022 mints) and `TransferHook` mints
@@ -429,9 +442,9 @@ with a hook program set. Rehearse on devnet first.
 | ProgramData address | `DkHWkPUHWaoujVKxiUwrFVamnJqSW6vTMgD7de972LNm` |
 | Deployed | slot `459261788`, 2026-10-20 14:23:15 UTC, signature `fXzxMfhkWBfc7CLr14eRSMVaaUKWgbfFgg6gBBkzBUNRKZXdpxgZAhFytADDetavvcF7QRQhCgQTLo5d3VbT6zv` |
 | Upgraded in place | slot `470619011`, 2026-11-17 17:33:48 UTC, signature `j3FCAsXCsoAwibH7mmNvWLiPd8EUgn9NCvMh9xoin8xqzv4Tbzav9ErfqQmDTYfyAKEaD596q6zqauZhh59AAFk`, from the native macOS build of the same commit (`4fa9ba1f…`) to the verifiable one; same size, so no extend |
-| Bytes | the [verifiable build](#verifiable-build) of `a5e3fd3` (tag `v2.0.0-rc2`, tree-identical to `2dd5269`), bridge-only: 58,464 bytes, sha256 `3af916951bc08dfb0d5c0fccdf5909f4990ace3a0bd6864a50c9435d11542e37`, exact fit, dump byte-identical on 2026-11-17 |
-| Verified build | [OtterSec, verified 2026-11-17](https://verify.osec.io/status/B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P) against `a5e3fd3`: on-chain and rebuilt hash `0b6156b4a46a72f0fa52f1adc5cd9d41a52dd98312dddfe36ebbf3e3c26eb9bd`; verify PDA `3i2RHv854L19gBWTiQH9oCKw5bAennhe1rogpz6Z591j`, signed by the upgrade authority |
-| Upgrade authority | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy`, an open decision (see [Bridge program authority](#bridge-program-authority)) |
+| Bytes | the [verifiable build](#verifiable-build) of `a5e3fd3` (tags `v2.0.0-audited` and `v2.0.0-rc2`, tree-identical to `2dd5269`), bridge-only: 58,464 bytes, sha256 `3af916951bc08dfb0d5c0fccdf5909f4990ace3a0bd6864a50c9435d11542e37`, exact fit, dump byte-identical on 2026-11-17 |
+| Verified build | [OtterSec, verified 2026-11-17 and again 2026-11-23](https://verify.osec.io/status/B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P) against `a5e3fd3`: on-chain and rebuilt hash `0b6156b4a46a72f0fa52f1adc5cd9d41a52dd98312dddfe36ebbf3e3c26eb9bd`; verify PDA `6SusfJ1ytHm5x7Abwx5XQApUjganDeyv8TDR1miQuDiQ`, signed by the upgrade authority (the first PDA, `3i2RHv854L19gBWTiQH9oCKw5bAennhe1rogpz6Z591j`, was signed by the previous authority and is closed) |
+| Upgrade authority | `6kSVPt33de1WyPWsUvKrQirYVpHdTQDAQYkShuUboijB` since 2026-11-23 (see [Bridge program authority](#bridge-program-authority)) |
 | Program keypair | `deploy-keys/intent_factory-bridge-7-keypair.json` (gitignored) |
 | Held in ProgramData | 0.29787596 SOL at 5080 lamports per byte, recoverable via close |
 
@@ -541,22 +554,22 @@ solana program close <program id> \
 
 ### Bridge program authority
 
-**Open decision.** The bridge program's upgrade authority is `FWBFaryt…`, the fleet executor, whose
-secret sits in `services/solver/.env`: anyone with that file can upgrade or close it. The audited
-program moved its authority off that key for this reason (see [Authority transfer](#authority-transfer)).
-To do the same here:
+Moved off the fleet executor on 2026-11-23, as the audited program's was
+(see [Authority transfer](#authority-transfer)). `FWBFaryt…` deployed the bridge program and its secret
+sits in `services/solver/.env`, so anyone with that file could upgrade or close it.
 
-```bash
-solana program set-upgrade-authority B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P \
-  --new-upgrade-authority 6kSVPt33de1WyPWsUvKrQirYVpHdTQDAQYkShuUboijB \
-  -u mainnet-beta
-```
+| | |
+|---|---|
+| New authority | `6kSVPt33de1WyPWsUvKrQirYVpHdTQDAQYkShuUboijB`, the audited program's authority (1Password only) |
+| Previous authority | `FWBFarytmqKQajUDiqH6VCAJ2bt4d2Q4X4g38zKQehCy` (no upgrade power; still the executor) |
+| Instruction | the checked form, which requires the incoming authority to sign |
+| Slot | `472986938`, 2026-11-23 15:07:14 UTC |
+| Signature | `3AQxbtDzyJL6E5y6idjGpvxad8StkJku6Upbu1r5QAiE9wFveNhM1iZ1wz5PXit878QmoVTGRBsF1EKfMH8h6ceH` |
+| Code | untouched by the transfer: `Last Deployed In Slot` is still `470619011` |
 
-The checked form requires the incoming key to sign, so restore it from 1Password first; it needs no
-SOL of its own, since `FWBFaryt…` pays. The verify PDA is keyed by its signer, so after the transfer
-the new authority re-uploads it and resubmits the job (about 0.003 SOL of rent, paid by that key), and
-`solana-verify close` returns the old PDA's rent to `FWBFaryt…`. Either key is interim: a production bridge program ends frozen
-(see [Production deployments are frozen](#production-deployments-are-frozen)).
+The verify PDA is keyed by its signer, so the new authority uploaded its own and resubmitted the OtterSec
+job, and the previous authority's PDA was closed. The key is interim: a production bridge program ends
+frozen (see [Production deployments are frozen](#production-deployments-are-frozen)).
 
 ## Changing what a v2 address commits to
 

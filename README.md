@@ -19,7 +19,9 @@ For transaction-byte sizing of the instructions, see [`SIZE.md`](./SIZE.md).
 
 ## Audit and deployed program
 
-Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentFactory_July26_MERGED/issues) — two Low-severity findings:
+Audited twice by Pashov Audit Group.
+
+**Variants 0–2, July 2026** ([findings](https://github.com/PashovAuditGroup/LiFi_IntentFactory_July26_MERGED/issues)) — two Low-severity findings:
 
 - **L-01**: withheld transfer fees on a Token-2022 vault block its close. Resolved without a program change:
   any transaction that closes such a vault must first run the permissionless `HarvestWithheldTokensToMint`.
@@ -28,10 +30,20 @@ Audited by [Pashov Audit Group](https://github.com/PashovAuditGroup/LiFi_IntentF
 
 Audit report: [`audits/Li-Fi-security-review_2026-07-27.pdf`](./audits/Li-Fi-security-review_2026-07-27.pdf).
 
-**The audited bytes are reproduced by `main` at `9c4b661` (tag `v1.0.0-audited`).** The L-02 fix landed in #2, so that commit compiles to the same bytes that were audited and deployed.
+**Variants 3–4, October 2026** ([findings](https://github.com/PashovAuditGroup/LIFI_October26_MERGED/issues)) — one
+Informational finding, at `a5e3fd3` (tag `v2.0.0-audited`):
 
-> **Post-audit addition: `execute_bridge` (variant 3) and `refund_foreign_bridge` (variant 4).** The
-> audit does not cover them, and a build that contains them does not match the audited hash below. The addition
+- **I-01**: lamports sent to a wrapped-SOL custody address above the rent reserve make `execute_bridge`
+  revert with `CustodyDeltaMismatch`. Acknowledged without a program change: the vault stays refundable, a
+  new order has a new custody address, and wrapped SOL is not a source the lane serves. See
+  [What v2 does not support](#what-v2-does-not-support).
+
+The report of this review is added under `audits/` when it is delivered.
+
+**The audited v1 bytes are reproduced by `main` at `9c4b661` (tag `v1.0.0-audited`).** The L-02 fix landed in #2, so that commit compiles to the same bytes that were audited and deployed.
+
+> **`execute_bridge` (variant 3) and `refund_foreign_bridge` (variant 4) were added after the first audit
+> and are covered by the second.** A build that contains them does not match the v1 audited hash below. The addition
 > is **purely additive**: `execute.rs`, `refund.rs`, `refund_foreign.rs`, `helpers.rs`, `constants.rs`
 > and `intent_hash.rs` are identical to `9c4b661`, which rebuilds the audited bytes. Tests pin
 > `execute.rs` by sha256 (`bridge::cpi_scan::tests::execute_rs_is_unchanged_since_the_audit`) and
@@ -42,7 +54,7 @@ Audit report: [`audits/Li-Fi-security-review_2026-07-27.pdf`](./audits/Li-Fi-sec
 > `src/instructions/mod.rs`, two dispatcher arms in `src/lib.rs`, error codes 19–35 in `src/errors.rs`,
 > and in `Cargo.toml` the `v1` feature (on by default), one dependency and one dev-dependency.
 >
-> The audit scope for this addition is variants `3` and `4`: `src/bridge/`,
+> The scope of the second audit is variants `3` and `4`: `src/bridge/`,
 > `src/instructions/execute_bridge.rs`, `src/instructions/refund_foreign_bridge.rs`, error codes 19–35
 > and their dispatcher arms. It is the same whether the full build or the bridge-only build is deployed
 > (see [`DEPLOY.md`](./DEPLOY.md)).
@@ -50,11 +62,13 @@ Audit report: [`audits/Li-Fi-security-review_2026-07-27.pdf`](./audits/Li-Fi-sec
 | | |
 |---|---|
 | Program id | `CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz` |
-| Deployed slot | `440095082` |
-| Binary | 107,408 bytes, sha256 `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f` |
-| Source commit | `39e0536` (tag `v1.0.0-deployed`); `main` at `9c4b661` builds the same bytes |
+| Deployed slot | `472991607` (2026-11-23, upgraded in place to the verifiable build of the same commit; first deployed in `440095082`) |
+| Binary | 107,408 bytes, sha256 `48635b39eca8e393da4b00bc3ae888aa38a0183fa4cda296fb6020a687612e5b` ([verifiable build](./DEPLOY.md#verifiable-build)) |
+| Audited binary | sha256 `62fc710fedba17f7b115e1d2b399466d632c6226be1f7f8a989df68c0ef1320f`: the native build of the same source, deployed until that upgrade. 289 bytes differ, all from a standard-library path the toolchain embeds |
+| Source commit | `39e0536` (tag `v1.0.0-deployed`); a native build of it, or of `main` at `9c4b661`, gives the audited binary |
+| Verified build | [OtterSec](https://verify.osec.io/status/CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz), 2026-11-23 |
 
-Variants 3–4 are live, unaudited, as a separate bridge-only program
+Variants 3–4 are live as a separate bridge-only program
 ([option B in `DEPLOY.md`](./DEPLOY.md#option-b-the-bridge-only-program)):
 
 | | |
@@ -62,8 +76,8 @@ Variants 3–4 are live, unaudited, as a separate bridge-only program
 | Program id | `B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P` |
 | Deployed slot | `470619011` (2026-11-17, upgraded in place; first deployed in `459261788`) |
 | Binary | 58,464 bytes, sha256 `3af916951bc08dfb0d5c0fccdf5909f4990ace3a0bd6864a50c9435d11542e37` ([verifiable build](./DEPLOY.md#verifiable-build)) |
-| Source commit | `a5e3fd3` (tag `v2.0.0-rc2`; PR #5 squashed, tree-identical to `2dd5269`), built with `--no-default-features` |
-| Verified build | [OtterSec](https://verify.osec.io/status/B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P), 2026-11-17 |
+| Source commit | `a5e3fd3` (tags `v2.0.0-audited` and `v2.0.0-rc2`; PR #5 squashed, tree-identical to `2dd5269`), built with `--no-default-features` |
+| Verified build | [OtterSec](https://verify.osec.io/status/B7HuaQfzmZJNbysz5dceFpRbeJSx9Uwni9MSyYoJms4P), 2026-11-17, and again on 2026-11-23 under the current upgrade authority |
 
 **Production deployments end frozen.** Their upgrade authority is removed, so no key can change the code
 that signs for funded intent PDAs; until then, that authority is a trust assumption. See
@@ -71,19 +85,34 @@ that signs for funded intent PDAs; until then, that authority is a trust assumpt
 
 ### Verify a build against the audited deployment
 
+The deployed bytes are the verifiable build of `39e0536`. Rebuild it in the pinned image and compare the
+hashes, which is what the OtterSec status above replays:
+
 ```bash
-git checkout v1.0.0-audited   # main at 9c4b661
-cargo clean && cargo build-sbf
-solana program dump CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz /tmp/onchain.so -u mainnet-beta
-cmp target/deploy/intent_factory.so /tmp/onchain.so && echo "byte-for-byte identical"
+git checkout v1.0.0-deployed   # 39e0536
+solana-verify build \
+  -b solanafoundation/solana-verifiable-build@sha256:f6b78c98ddb1774af9cf1b5ca00ccff4dac002eded106b4d44560c2c6be4188d \
+  --library-name intent_factory "$PWD"
+solana-verify get-executable-hash target/deploy/intent_factory.so
+solana-verify get-program-hash CfNgJSbDHZ3z3ooywTJ9wCg3pmUMRkHURpegbFScLWbz -u mainnet-beta
 ```
 
-Both files must be 107,408 bytes and hash to `62fc710f…1320f`.
+Both commands must print `c9c77ac22e9ec2826bb582e8994984aa88ee2a23a5f1166f075a4d6205c9690e`.
+
+The audited binary is the native build, which the program ran until 2026-11-23:
+
+```bash
+git checkout v1.0.0-audited   # main at 9c4b661
+cargo clean && cargo build-sbf && shasum -a 256 target/deploy/intent_factory.so
+```
+
+The file must be 107,408 bytes and hash to `62fc710f…1320f`. That hash was produced on macOS; a native
+build on another host can embed a different standard-library path.
 
 Anchor on the **binary hash**, not commit SHAs. The audit report's scope is `c6a9cea` (tag
 `v1.0.0-audit-scope`), which #1 squash-merged into `main` unchanged. The L-02 fix is on
 `fix/L02-memo-token-refunds` (the fix review cites `72e0b44`; the deployed build is `39e0536`), and #2
-squash-merged a cherry-pick of it. So `main`'s commit ids differ while its build matches the deployed
+squash-merged a cherry-pick of it. So `main`'s commit ids differ while its build matches the audited
 bytes.
 
 A build of the current tree includes variants 3–4 and does not match, hence the checkout; the builds
@@ -617,6 +646,12 @@ than the recovered mint, or a `funder_ata` other than `ATA(funder, mint, from_pr
   drained (`FromAtaNotEmpty`), and can put a pre-built order below the input floor
   (`BridgeAmountBelowMin`). Execution then needs a new route, or the funds are recovered with
   `refund_foreign_bridge`.
+- **A wrapped-SOL source whose custody address was prefunded** (audit I-01). `execute_bridge` reads a
+  custody account that does not exist yet as 0, and SPL Token credits a new native-mint account with its
+  lamports above the rent reserve. Lamports sent to an order's custody address beforehand therefore make
+  the delta exceed the declared input (`CustodyDeltaMismatch`). A new order has a new custody address;
+  otherwise the funds are recovered with `refund_foreign_bridge`. Wrapped SOL is not a source the lane
+  serves, and a build that serves it must first count those lamports in the baseline.
 - **Other carriers.** Only lifiIntents `open` is decoded and bound, and every execution needs exactly
   one such CPI.
 - **Destinations without the pinned settlement contracts.** An order must name the pinned output oracle
