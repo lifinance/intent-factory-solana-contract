@@ -1,0 +1,427 @@
+//! The v2 (cross-chain) intent commitment: terms, salt and intent hash.
+//!
+//! A v1 intent commits to on-chain outcomes — `(destination, min_amount)` pairs
+//! the program asserts by balance delta. A cross-chain intent has no such
+//! outcome: the value leaves via a carrier and the delivery happens on another
+//! chain. v2 therefore commits to the *terms of the delivery* instead, by folding
+//! them into the 32-byte `salt` the intent hash already carries:
+//!
+//! ```text
+//! terms = dest_chain_id(LE) ‖ recipient ‖ dest_token                    (72 bytes)
+//! salt  = sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE)])
+//! hash  = sha256("isv2" ‖ funder ‖ mint ‖ salt ‖ executor
+//!                ‖ 0x01 ‖ custody_slot ‖ min_in_rate(LE) ‖ min_out_rate(LE, 16))
+//! ```
+//!
+//! The deposit amount is not a commitment field: two deposits by the same funder
+//! with identical terms, nonce and rates share an address, and uniqueness rests
+//! on the nonce. The two rate words are fixed-point shares (see `ratio`): the
+//! share of the vault balance the carrier must take, and the output it must
+//! promise per unit it takes. `policy::bind` compares the carrier's own bytes
+//! against them in proportion to what the vault actually holds.
+//!
+//! See the bridge module docs.
+//!
+//! The field order of the intent hash is v1's, with `transfer_nb` pinned to 1 and
+//! the single destination slot holding the program id — so the two encodings
+//! read side by side, and the `isv2` domain separator makes a v1 and a v2
+//! preimage impossible to confuse.
+//!
+//! Both v2 instructions commit through [`commit_v2`] rather than calling
+//! [`salt_v2`] and [`hash_intent_v2`] themselves, so the custody-slot convention
+//! is stated once and cannot be mis-spelled at a call site.
+
+use pinocchio::{error::ProgramError, Address};
+
+use crate::bridge::reader::take;
+use crate::errors::IntentSolverError;
+use crate::helpers::read_u64_le;
+use crate::intent_hash::INTENT_PDA_SEED;
+
+/// Domain separator for the v2 intent hash. Distinct from `isv1`, so a v1 and a
+/// v2 intent can never collide even with otherwise identical fields.
+pub const PREIMAGE_DOMAIN_V2: &[u8] = b"isv2";
+
+/// Domain separator for the v2 salt preimage.
+pub const SALT_DOMAIN_V2: &[u8] = b"isv2-salt";
+
+/// Every v2 intent commits to exactly one destination slot — the custody sentinel.
+pub const BRIDGE_TRANSFER_NB: u8 = 1;
+
+/// `flags` bit 0: the intent is perpetual, so the salt carries no nonce.
+pub const FLAG_PERPETUAL: u8 = 1;
+
+/// The user-intent terms a cross-chain bundle commits to.
+///
+/// This is what the *user* asked for (where the value goes, to whom, in what
+/// asset), never the carrier's internal plumbing. The carrier's pins (oracles,
+/// settlers) are deliberately absent — the decoder pins them as code constants,
+/// and hashing them here would make the deposit address carrier-specific.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Terms {
+    pub dest_chain_id: u64,
+    pub recipient: [u8; 32],
+    pub dest_token: [u8; 32],
+}
+
+impl Terms {
+    pub const LEN: usize = 8 + 32 + 32;
+
+    /// `dest_chain_id(LE) ‖ recipient ‖ dest_token`. Non-Solana addresses are
+    /// right-aligned in their 32-byte word by the encoder that produced them (an
+    /// EVM address is 12 zero bytes then 20 significant ones), so this encoding
+    /// is VM-agnostic.
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let mut out = [0u8; Self::LEN];
+        out[..8].copy_from_slice(&self.dest_chain_id.to_le_bytes());
+        out[8..40].copy_from_slice(&self.recipient);
+        out[40..].copy_from_slice(&self.dest_token);
+        out
+    }
+
+    /// The inverse of `encode`, on the shared cursor readers.
+    ///
+    /// `take::<32>` rather than `read_address`: `recipient` and `dest_token`
+    /// are frequently EVM words right-aligned in 32 bytes, not Solana addresses.
+    pub fn decode(rest: &[u8], cursor: &mut usize) -> Result<Self, ProgramError> {
+        // Field order IS the wire order — this must read as `encode` reversed.
+        let dest_chain_id = read_u64_le(rest, cursor)?;
+        let recipient = take::<32>(rest, cursor)?;
+        let dest_token = take::<32>(rest, cursor)?;
+        Ok(Terms {
+            dest_chain_id,
+            recipient,
+            dest_token,
+        })
+    }
+}
+
+/// `sha256("isv2-salt" ‖ funder ‖ terms [‖ nonce(LE)])`.
+///
+/// A perpetual intent omits the nonce entirely (rather than hashing a zero), so
+/// its deposit address is a pure function of who funds it and what it promises —
+/// the same user asking for the same delivery reuses one address, matching v1's
+/// perpetual semantics.
+pub fn salt_v2(funder: &Address, terms: &Terms, nonce: Option<u64>) -> [u8; 32] {
+    let terms = terms.encode();
+    match nonce {
+        Some(nonce) => solana_sha256_hasher::hashv(&[
+            SALT_DOMAIN_V2,
+            funder.as_ref(),
+            &terms,
+            &nonce.to_le_bytes(),
+        ]),
+        None => solana_sha256_hasher::hashv(&[SALT_DOMAIN_V2, funder.as_ref(), &terms]),
+    }
+    .to_bytes()
+}
+
+/// `sha256("isv2" ‖ funder ‖ mint ‖ salt ‖ executor ‖ 0x01
+/// ‖ custody_slot ‖ min_in_rate(LE) ‖ min_out_rate(LE, 16))` — v1's field order with
+/// `transfer_nb = 1`, then the two rates.
+///
+/// The two rates are hash fields rather than salt fields on purpose. The salt
+/// is rebuilt from the carrier's decoded values, so it can only express
+/// equality; a floor is an inequality, so it travels in instruction data,
+/// enters the hash from there, and the policy compares the carrier's promise
+/// against it. `min_in_rate` is the share of the vault balance the carrier must
+/// take; `min_out_rate` is the destination output it must promise per raw unit
+/// it takes, in raw units of the committed destination token. Both are
+/// fixed-point over `ratio::RATE_SCALE`.
+pub fn hash_intent_v2(
+    funder: &Address,
+    mint: &Address,
+    salt: &[u8; 32],
+    executor: &Address,
+    custody_slot: &Address,
+    min_in_rate: u64,
+    min_out_rate: u128,
+) -> [u8; 32] {
+    solana_sha256_hasher::hashv(&[
+        PREIMAGE_DOMAIN_V2,
+        funder.as_ref(),
+        mint.as_ref(),
+        salt,
+        executor.as_ref(),
+        &[BRIDGE_TRANSFER_NB],
+        custody_slot.as_ref(),
+        &min_in_rate.to_le_bytes(),
+        &min_out_rate.to_le_bytes(),
+    ])
+    .to_bytes()
+}
+
+/// A v2 intent's commitment and the vault address it derives.
+pub struct IntentV2 {
+    pub salt: [u8; 32],
+    pub hash: [u8; 32],
+    pub address: Address,
+    pub bump: u8,
+}
+
+/// Terms → salt → hash → PDA, in one step.
+///
+/// The single entry point for both v2 instructions. Returning the salt alongside
+/// the hash is what lets a caller log the diagnostic and build its signer seeds
+/// without re-deriving anything.
+#[allow(clippy::too_many_arguments)]
+pub fn commit_v2(
+    program_id: &Address,
+    funder: &Address,
+    mint: &Address,
+    terms: &Terms,
+    nonce: Option<u64>,
+    executor: &Address,
+    min_in_rate: u64,
+    min_out_rate: u128,
+) -> Result<IntentV2, ProgramError> {
+    let salt = salt_v2(funder, terms, nonce);
+    let hash = hash_intent_v2(
+        funder,
+        mint,
+        &salt,
+        executor,
+        // v2's single destination slot holds the program id.
+        program_id,
+        min_in_rate,
+        min_out_rate,
+    );
+    let (address, bump) =
+        Address::derive_program_address(&[INTENT_PDA_SEED, hash.as_ref()], program_id)
+            .ok_or(IntentSolverError::InvalidPda)?;
+    Ok(IntentV2 {
+        salt,
+        hash,
+        address,
+        bump,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::intent_hash::hash_intent;
+
+    fn addr(byte: u8) -> Address {
+        Address::new_from_array([byte; 32])
+    }
+
+    fn terms() -> Terms {
+        Terms {
+            dest_chain_id: 8453,
+            recipient: [0x66; 32],
+            dest_token: [0x77; 32],
+        }
+    }
+
+    fn baseline_hash() -> [u8; 32] {
+        hash_intent_v2(
+            &addr(0x11),
+            &addr(0x22),
+            &[0x33; 32],
+            &addr(0x44),
+            &addr(0x55),
+            3,
+            5,
+        )
+    }
+
+    /// Known-answer test: freezes the v2 intent-hash preimage layout. The
+    /// TypeScript SDK reproduces this vector; any change here is a breaking
+    /// protocol change that strands every deposit address already handed out:
+    /// the 189-byte preimage is the wire contract.
+    #[test]
+    fn known_answer_vector_hash_v2() {
+        let expected: [u8; 32] = [
+            0xde, 0x29, 0x16, 0x36, 0xe7, 0x05, 0xdd, 0xa6, 0xdb, 0x6f, 0x5f, 0xd1, 0x39, 0xcf,
+            0xa7, 0xce, 0xaa, 0x52, 0x60, 0xe0, 0xf6, 0xe5, 0x87, 0xb4, 0x18, 0x0d, 0x91, 0x58,
+            0xeb, 0x62, 0x7d, 0x09,
+        ];
+        assert_eq!(baseline_hash(), expected);
+    }
+
+    /// Known-answer test for the nonced salt preimage.
+    #[test]
+    fn known_answer_vector_salt_v2_nonced() {
+        let expected: [u8; 32] = [
+            0x61, 0x78, 0xd0, 0x12, 0x49, 0xdc, 0xa1, 0xdb, 0x95, 0x4a, 0x2d, 0xb5, 0x99, 0x52,
+            0x9d, 0x3e, 0xf3, 0x2d, 0x92, 0x19, 0x32, 0x71, 0xa0, 0x8d, 0xf4, 0x11, 0x06, 0x19,
+            0x26, 0xc5, 0xd4, 0xc1,
+        ];
+        assert_eq!(salt_v2(&addr(0x11), &terms(), Some(42)), expected);
+    }
+
+    /// Known-answer test for the perpetual salt preimage (no nonce appended).
+    #[test]
+    fn known_answer_vector_salt_v2_perpetual() {
+        let expected: [u8; 32] = [
+            0x63, 0x91, 0x9a, 0x47, 0x6b, 0x81, 0xb4, 0xfe, 0x5b, 0xd9, 0x34, 0xd9, 0x59, 0x5e,
+            0xd7, 0xe6, 0x7a, 0x9e, 0xe3, 0xaf, 0xd2, 0x9d, 0xe5, 0x46, 0x8a, 0xdf, 0x59, 0xe2,
+            0x9f, 0xea, 0x22, 0xa2,
+        ];
+        assert_eq!(salt_v2(&addr(0x11), &terms(), None), expected);
+    }
+
+    #[test]
+    fn every_hash_field_alters_the_digest() {
+        let base = baseline_hash();
+        let (f, m, e, c) = (addr(0x11), addr(0x22), addr(0x44), addr(0x55));
+        let other = addr(0xAA);
+        let salt = [0x33; 32];
+        let mut salt2 = salt;
+        salt2[0] ^= 1;
+        let variants = [
+            hash_intent_v2(&other, &m, &salt, &e, &c, 3, 5),
+            hash_intent_v2(&f, &other, &salt, &e, &c, 3, 5),
+            hash_intent_v2(&f, &m, &salt2, &e, &c, 3, 5),
+            hash_intent_v2(&f, &m, &salt, &other, &c, 3, 5),
+            hash_intent_v2(&f, &m, &salt, &e, &other, 3, 5),
+            hash_intent_v2(&f, &m, &salt, &e, &c, 4, 5),
+            hash_intent_v2(&f, &m, &salt, &e, &c, 3, 6),
+        ];
+        for (i, h) in variants.iter().enumerate() {
+            assert_ne!(*h, base, "field {i}");
+        }
+    }
+
+    #[test]
+    fn every_terms_field_alters_the_salt() {
+        let base = salt_v2(&addr(0x11), &terms(), Some(42));
+
+        let mut chain = terms();
+        chain.dest_chain_id = 42161;
+        assert_ne!(base, salt_v2(&addr(0x11), &chain, Some(42)));
+
+        let mut recipient = terms();
+        recipient.recipient[31] ^= 1;
+        assert_ne!(base, salt_v2(&addr(0x11), &recipient, Some(42)));
+
+        let mut token = terms();
+        token.dest_token[31] ^= 1;
+        assert_ne!(base, salt_v2(&addr(0x11), &token, Some(42)));
+
+        assert_ne!(base, salt_v2(&addr(0xAA), &terms(), Some(42)));
+        assert_ne!(base, salt_v2(&addr(0x11), &terms(), Some(43)));
+        assert_ne!(base, salt_v2(&addr(0x11), &terms(), None));
+    }
+
+    /// A v1 intent with one transfer check and a v2 intent over the same fields
+    /// must not collide: only the domain separator distinguishes them.
+    #[test]
+    fn v1_and_v2_domains_are_separate() {
+        let v1 = hash_intent(
+            &addr(0x11),
+            &addr(0x22),
+            7,
+            &[0x33; 32],
+            &addr(0x44),
+            1,
+            &[addr(0x55)],
+            &[3],
+        );
+        assert_ne!(v1, baseline_hash());
+    }
+
+    #[test]
+    fn terms_decode_is_the_inverse_of_encode() {
+        let encoded = terms().encode();
+        let mut cursor = 0usize;
+        assert_eq!(Terms::decode(&encoded, &mut cursor).unwrap(), terms());
+        assert_eq!(cursor, Terms::LEN);
+    }
+
+    #[test]
+    fn terms_decode_refuses_every_truncation() {
+        let encoded = terms().encode();
+        for width in 0..Terms::LEN {
+            let mut cursor = 0usize;
+            assert!(Terms::decode(&encoded[..width], &mut cursor).is_err());
+        }
+    }
+
+    /// `commit_v2` must be exactly the composition of the three pinned
+    /// primitives, with the custody slot being the program id and nothing else.
+    /// This pins the convention in one place, so no call site passes the custody
+    /// slot by position.
+    #[test]
+    fn commit_v2_pins_the_custody_slot_to_the_program_id() {
+        let program_id = addr(0x99);
+        let committed = commit_v2(
+            &program_id,
+            &addr(0x11),
+            &addr(0x22),
+            &terms(),
+            Some(42),
+            &addr(0x44),
+            3,
+            5,
+        )
+        .unwrap();
+
+        let salt = salt_v2(&addr(0x11), &terms(), Some(42));
+        assert_eq!(committed.salt, salt);
+        assert_eq!(
+            committed.hash,
+            hash_intent_v2(
+                &addr(0x11),
+                &addr(0x22),
+                &salt,
+                &addr(0x44),
+                &program_id,
+                3,
+                5
+            )
+        );
+
+        let (expected, bump) = Address::derive_program_address(
+            &[INTENT_PDA_SEED, committed.hash.as_ref()],
+            &program_id,
+        )
+        .unwrap();
+        assert_eq!(committed.address, expected);
+        assert_eq!(committed.bump, bump);
+    }
+
+    /// Two deployments of the same program never share a vault, because the
+    /// custody slot moves with the program id.
+    #[test]
+    fn commit_v2_separates_deployments() {
+        let one = commit_v2(
+            &addr(0x99),
+            &addr(0x11),
+            &addr(0x22),
+            &terms(),
+            Some(42),
+            &addr(0x44),
+            3,
+            5,
+        )
+        .unwrap();
+        let two = commit_v2(
+            &addr(0x98),
+            &addr(0x11),
+            &addr(0x22),
+            &terms(),
+            Some(42),
+            &addr(0x44),
+            3,
+            5,
+        )
+        .unwrap();
+        assert_eq!(
+            one.salt, two.salt,
+            "the salt does not depend on the program id"
+        );
+        assert_ne!(one.hash, two.hash);
+        assert_ne!(one.address, two.address);
+    }
+
+    #[test]
+    fn terms_encoding_is_fixed_width() {
+        assert_eq!(Terms::LEN, 72);
+        let encoded = terms().encode();
+        assert_eq!(&encoded[..8], &8453u64.to_le_bytes());
+        assert_eq!(&encoded[8..40], &[0x66; 32]);
+        assert_eq!(&encoded[40..], &[0x77; 32]);
+    }
+}

@@ -1,0 +1,140 @@
+//! `refund_foreign_bridge` (variant 4): recover assets from a cross-chain intent.
+//!
+//! The v2 counterpart of `refund_foreign`, and the **only** way funds ever leave a
+//! v2 vault other than a successful `execute_bridge`. The two commitments are
+//! domain-separated (`isv1` / `isv2`), so variants 1 and 2 cannot derive a v2
+//! address at all — without this instruction a cross-chain deposit that is never
+//! executed is stranded permanently.
+//!
+//! Two cases it exists for:
+//!
+//! * the bundle was funded but never solved — quote expired, no route, carrier
+//!   de-registered;
+//! * the carrier refunded the order back to the PDA *after* `execute_bridge`
+//!   already ran and closed the source ATA. lifiIntents' keeper prepends an
+//!   idempotent ATA create before refunding, so the tokens reappear in a
+//!   recreated `ATA(pda, mint)` that only a foreign-asset recovery can reach.
+//!
+//! Like v1's foreign variant it takes the bound mint from instruction data rather
+//! than reading it off the source ATA, which is what lets it recover the bound
+//! asset *and* anything else the PDA holds. There is no plain v2 `refund`: this is
+//! a strict superset of one.
+//!
+//! Numbered to match `refund_foreign.rs` block for block, so the two read side by
+//! side.
+
+use pinocchio::{
+    cpi::{Seed, Signer},
+    error::ProgramError,
+    AccountView, Address, ProgramResult,
+};
+
+use crate::bridge::commitment::commit_v2;
+use crate::bridge::log::log_bytes;
+use crate::bridge::prefix::parse_refund_prefix;
+use crate::errors::IntentSolverError;
+use crate::helpers::{refund_spl_to_wallet, sweep_pda_sol, verify_spl_source_ata};
+use crate::intent_hash::INTENT_PDA_SEED;
+
+pub fn refund_foreign_bridge(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    rest: &[u8],
+) -> ProgramResult {
+    // ---- 1. Parse instruction data (full v2 preimage, incl. the bound mint) --------------
+    // Commitment inputs only; see RefundBridgePrefix.
+    let prefix = parse_refund_prefix(rest)?;
+
+    // ---- 2. Account header ---------------------------------------------------------------
+    let accounts: &[AccountView] = accounts;
+    let [executor, pda, funder, from_program, rest_accounts @ ..] = accounts else {
+        return Err(IntentSolverError::NotEnoughAccounts.into());
+    };
+
+    // Either the funder or the executor may authorize a foreign refund. The
+    // funder is readonly and never signs in `execute_bridge`; here it is the
+    // recovery destination and one of the two eligible signers.
+    if !funder.is_signer() && !executor.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+
+    // ---- 3. From-token path + recovered mint (SOL vs SPL canonical ATA -> ta.mint). The
+    //         recovered mint comes from the source ATA and is independent of `bound_mint`. -
+    let spl = if from_program.address() == &pinocchio_system::ID {
+        None
+    } else if from_program.address() == &pinocchio_token::ID
+        || from_program.address() == &pinocchio_token_2022::ID
+    {
+        let [pda_ata, tail @ ..] = rest_accounts else {
+            return Err(IntentSolverError::NotEnoughAccounts.into());
+        };
+        Some((
+            pda_ata,
+            verify_spl_source_ata(pda, from_program, pda_ata)?,
+            tail,
+        ))
+    } else {
+        return Err(IntentSolverError::WrongTokenProgram.into());
+    };
+
+    // ---- 4. Commitment (v2: terms -> salt -> hash), PDA verify, CPI signer seeds ----------
+    let intent = commit_v2(
+        program_id,
+        funder.address(),
+        &prefix.bound_mint,
+        &prefix.terms,
+        prefix.head.nonce,
+        executor.address(),
+        prefix.head.min_in_rate,
+        prefix.head.min_out_rate,
+    )?;
+
+    if pda.address() != &intent.address {
+        // Same diagnostic as `execute_bridge`: `InvalidPda` on its own cannot
+        // tell an operator which field diverged from the bundle row.
+        log_bytes(&[&intent.salt, &intent.hash]);
+        return Err(IntentSolverError::InvalidPda.into());
+    }
+    let bump_seed = [intent.bump];
+    let pda_seed_arr = [
+        Seed::from(INTENT_PDA_SEED),
+        Seed::from(intent.hash.as_ref()),
+        Seed::from(&bump_seed),
+    ];
+    let pda_signers = [Signer::from(&pda_seed_arr)];
+
+    // ---- 5. Recover funds to the `funder` account, then close the vault path --------------
+    match spl {
+        Some((pda_ata, recovered_mint, tail)) => {
+            let [funder_ata, mint, system_program_account, ata_program, memo_program, ..] = tail
+            else {
+                return Err(IntentSolverError::NotEnoughAccounts.into());
+            };
+
+            // Payer / rent recipient = whichever eligible account signed (prefer funder).
+            let payer = if funder.is_signer() && funder.is_writable() {
+                funder
+            } else if executor.is_signer() && executor.is_writable() {
+                executor
+            } else {
+                return Err(IntentSolverError::SignerNotWritable.into());
+            };
+
+            refund_spl_to_wallet(
+                pda,
+                pda_ata,
+                funder,
+                funder_ata,
+                mint,
+                system_program_account,
+                ata_program,
+                memo_program,
+                from_program,
+                payer,
+                &recovered_mint,
+                &pda_signers,
+            )
+        }
+        None => sweep_pda_sol(pda, funder, &pda_signers),
+    }
+}
