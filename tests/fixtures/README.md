@@ -11,18 +11,24 @@ LiFi's OIF `InputSettlerEscrow` (`LiFiRp8RM7nJUZyUYC9FPPpDr7sAy5XPfBN6ABzBgT7`),
 
 | | |
 |---|---|
-| Size | 480,792 bytes |
-| sha256 | `c096bc41fb864a72278a999be8d7c371cfcc851d9187b9c70a8ea144bca77da1` |
+| Size | 508,368 bytes |
+| sha256 | `0ff71fad56bf32707307ca8620e21191c13942c7a9cf22f4a64da596b52503ff` |
 | ProgramData | `FS5T51oaMbFBA6jafnr9tz3pmhLzTUgURJrSLGX4FbW9` |
-| Dumped | 2026-09-17, `-u mainnet-beta` |
-| Loader | LOADER_V3 (upgradeable) |
+| Dumped | 2026-12-22, `-u mainnet-beta` |
+| Last deployed | slot `449705871`, 2026-09-23 12:39:08 UTC |
+| Loader | LOADER_V3, upgrade authority `none` |
+
+It replaced the dump of 2026-09-17 (480,792 bytes, `c096bc41…`), which predated that deployment. The
+whole `execute_bridge` suite passes against both builds, and the settler's config account
+(`Cj3mSoPJtgi5bubC9rLz8oM1DuXoJj97RMw1uC6ev9zm`) is unchanged.
 
 The `execute_bridge` suite runs the carrier's **real** program rather than a mock, so the account
 constraints, the Borsh order encoding and the escrow-PDA derivation the tests rely on are the
 carrier's own. `execute_bridge::settler_elf_sha256_is_pinned` fails if the committed bytes change.
 
-**The settler is upgradeable** (authority `DED5bXSyFUL8YDFF8jZ5o7Aj7vpzhKvS8CgKw6MYHQY1`), so the
-deployed program can move out from under this fixture. Re-dump periodically:
+**The settler was upgradeable** (authority `DED5bXSyFUL8YDFF8jZ5o7Aj7vpzhKvS8CgKw6MYHQY1`) and had no
+upgrade authority when this dump was taken, so the deployed program can no longer move out from under
+this fixture. The check stays cheap to run:
 
 ```bash
 scripts/dump-settler.sh
@@ -38,6 +44,12 @@ The 393-byte `open` instruction data of a live `li.quest` lifiIntents route — 
 USDC on Base, `fromAddress` an off-curve intent PDA, `svmSponsor` the executor. Captured 2026-09-16;
 byte-identical in shape to the mainnet `open` at slot 447542629
 (`5SB7LgJGifpAyAZBwhVwTAnbbSCnWTYNBFLHDvhxKvBVZKw8at4fHSkcc6bfgxF97Wew6rsKjePXobBTYSSHSYZh`).
+
+Its two oracle fields are not the captured ones. The capture named the Polymer pair, which LiFi retired
+on Solana, and no live order naming the Wormhole pair existed on 2026-12-22. Bytes 80..112
+(`input_oracle`) now hold the Wormhole oracle's state account and bytes 156..188 (`outputs[0].oracle`)
+Base's Wormhole oracle; every other byte is the capture's. LiFi's order service builds the same `open`,
+with the same eleven accounts, for either oracle. Replace the file with a live capture when one exists.
 
 Used two ways: `src/bridge/lifi_intents.rs` decodes it directly in unit tests, and
 `helpers::OpenParams::captured` rebuilds orders from its oracle, settler and exclusive-solver

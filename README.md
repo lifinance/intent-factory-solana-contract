@@ -473,13 +473,30 @@ Refused by the decoder:
 The carrier's trust roots are pinned as code constants (`CarrierDataMismatch` otherwise). They are not
 part of the commitment, and changing them requires deploying a new build of the program:
 
-- `input_oracle` = `49zLKETMq34CUC2E2wL1xvv6uN2AUgyhjVX221mjE3Rw` (Polymer oracle state account on Solana)
-- `outputs[0].oracle` = `0x008c3800f3ad9b3b662d002e90cc00000000ee17` (Polymer EVM oracle)
+- `input_oracle` = `AT9CvSMc1pq8SfrXagsb9VLGV8foJHaPMfoKK645XDiZ`, the state account of LiFi's Wormhole
+  oracle program (`LiFixrxyzmt1Degd42wQCsQNhDNLjbrRwtwopX5VUrt`) on Solana
+- `outputs[0].oracle` = LiFi's Wormhole oracle on the destination chain, from the table below
 - `outputs[0].settler` = `0x75220b7600c300005038432a0000f308e0000068` (`OutputSettlerSimple`)
 
-The settler itself is an upgradeable third-party program (authority `DED5bXSyFUL8YDFF8jZ5o7Aj7vpzhKvS8CgKw6MYHQY1`),
-so its behaviour can change under this one, including when its `refund` opens, which `refund_after` relies
-on. The tests run a pinned dump of its mainnet ELF; `tests/fixtures/README.md` covers the pin and the re-dump.
+| Destination | Chain id | `outputs[0].oracle` |
+| --- | --- | --- |
+| Ethereum | `1` | `0x940a87f18ceb24e58c447851cbb3a57c6fa8d52c` |
+| Optimism | `10` | `0x0068f705f4b6739671021c60104239cf94b2c75e` |
+| BNB Chain | `56` | `0x940a87f18ceb24e58c447851cbb3a57c6fa8d52c` |
+| Polygon | `137` | `0x6941d83e74d3da1c056e34eed97d1fc580ed7f5c` |
+| Robinhood Chain | `4663` | `0x00ab70c0a23c3959b9e6c804776c6c27c6a9d7b6` |
+| Base | `8453` | `0x935a2dd6ae8153f2c71fa8c1942e1fe0b5a82e72` |
+| Arbitrum | `42161` | `0xe1718d27c1abdaa009aa8f4d3bef3afce7d81f80` |
+
+A destination outside the table is refused. The pair replaced the Polymer one
+(`49zLKETMq34CUC2E2wL1xvv6uN2AUgyhjVX221mjE3Rw` and `0x008c3800f3ad9b3b662d002e90cc00000000ee17`), which
+LiFi retired on Solana and which is refused now.
+
+The settler itself is a third-party program. It was upgradeable when this lane was written
+(authority `DED5bXSyFUL8YDFF8jZ5o7Aj7vpzhKvS8CgKw6MYHQY1`) and had no upgrade authority when read on
+2026-12-22, so its behaviour, including when its `refund` opens, which `refund_after` relies on, can no
+longer change. The tests run a pinned dump of its mainnet ELF; `tests/fixtures/README.md` covers the pin
+and the re-dump.
 
 ---
 
@@ -654,8 +671,9 @@ than the recovered mint, or a `funder_ata` other than `ATA(funder, mint, from_pr
   serves, and a build that serves it must first count those lamports in the baseline.
 - **Other carriers.** Only lifiIntents `open` is decoded and bound, and every execution needs exactly
   one such CPI.
-- **Destinations without the pinned settlement contracts.** An order must name the pinned output oracle
-  and output settler, both EVM addresses; any other is refused (`CarrierDataMismatch`).
+- **Destinations without the pinned settlement contracts.** An order must name the output oracle pinned
+  for its destination chain and the pinned output settler, both EVM addresses; any other oracle, and any
+  destination without a pinned oracle, is refused (`CarrierDataMismatch`).
 - **Orders with other than exactly one output, and destination calls.** The decoder refuses both.
 - **On-chain checks of some order fields.** The program bounds `expires`, through the refund horizon,
   but not `fill_deadline`, which the carrier's settler enforces. The order `nonce` and the filler and

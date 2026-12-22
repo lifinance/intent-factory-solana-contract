@@ -46,21 +46,97 @@ pub const MAX_REFUND_HORIZON: i64 = 3 * 24 * 60 * 60;
 /// Seed of the per-order context PDA the escrow token account belongs to.
 pub const ORDER_CONTEXT_SEED: &[u8] = b"order_context";
 
-/// `49zLKETMq34CUC2E2wL1xvv6uN2AUgyhjVX221mjE3Rw` — the Polymer oracle's state
-/// account on Solana, the order's `input_oracle`: whose attestations the settler
-/// honours. Identical in every captured and executed order, and the value the
-/// solver pins off-chain (`lifi-intents-oif.ts`). A rotation needs a new build.
+/// `AT9CvSMc1pq8SfrXagsb9VLGV8foJHaPMfoKK645XDiZ` — the state account of LiFi's
+/// Wormhole oracle program (`LiFixrxyzmt1Degd42wQCsQNhDNLjbrRwtwopX5VUrt`) on
+/// Solana, the order's `input_oracle`: whose attestations the settler honours.
+/// The value the solver pins off-chain (`lifi-intents-oif.ts`). A rotation needs
+/// a new build.
 pub const INPUT_ORACLE: Address = Address::new_from_array([
-    0x2e, 0xe0, 0x88, 0xac, 0xe4, 0xac, 0x03, 0x0d, 0x22, 0x66, 0xe5, 0x0d, 0x82, 0x9f, 0xee, 0xac,
-    0x73, 0xd1, 0xac, 0xb1, 0x3e, 0x58, 0x25, 0xef, 0x83, 0x5d, 0x6f, 0x33, 0x18, 0x80, 0x47, 0x96,
+    0x8c, 0x6b, 0x8f, 0xb8, 0x5e, 0x2d, 0xf1, 0x07, 0x66, 0x84, 0x6e, 0x75, 0x5b, 0x85, 0xac, 0xd5,
+    0x60, 0x5a, 0x6a, 0x1d, 0x27, 0xe1, 0x9d, 0xfb, 0xee, 0x29, 0x42, 0xd4, 0xc7, 0xa5, 0x3f, 0x2a,
 ]);
 
-/// `outputs[0].oracle`: the Polymer EVM oracle `0x008C3800…eE17`, left-padded to
-/// 32 bytes. Deployed at this address on every destination the lane offers.
-pub const OUTPUT_ORACLE: [u8; 32] = [
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8c, 0x38, 0x00,
-    0xf3, 0xad, 0x9b, 0x3b, 0x66, 0x2d, 0x00, 0x2e, 0x90, 0xcc, 0x00, 0x00, 0x00, 0x00, 0xee, 0x17,
+/// `outputs[0].oracle` per destination chain: LiFi's Wormhole oracle there,
+/// left-padded to 32 bytes. The oracle that proves the fill is a different
+/// contract on each chain, so the pin is a table, and a destination without an
+/// entry is refused.
+pub const OUTPUT_ORACLES: [(u64, [u8; 32]); 7] = [
+    // Ethereum: `0x940a87f18ceb24e58c447851cbb3a57c6fa8d52c`.
+    (
+        1,
+        evm_oracle_word([
+            0x94, 0x0a, 0x87, 0xf1, 0x8c, 0xeb, 0x24, 0xe5, 0x8c, 0x44, 0x78, 0x51, 0xcb, 0xb3,
+            0xa5, 0x7c, 0x6f, 0xa8, 0xd5, 0x2c,
+        ]),
+    ),
+    // Optimism: `0x0068f705f4b6739671021c60104239cf94b2c75e`.
+    (
+        10,
+        evm_oracle_word([
+            0x00, 0x68, 0xf7, 0x05, 0xf4, 0xb6, 0x73, 0x96, 0x71, 0x02, 0x1c, 0x60, 0x10, 0x42,
+            0x39, 0xcf, 0x94, 0xb2, 0xc7, 0x5e,
+        ]),
+    ),
+    // BNB Chain: `0x940a87f18ceb24e58c447851cbb3a57c6fa8d52c`.
+    (
+        56,
+        evm_oracle_word([
+            0x94, 0x0a, 0x87, 0xf1, 0x8c, 0xeb, 0x24, 0xe5, 0x8c, 0x44, 0x78, 0x51, 0xcb, 0xb3,
+            0xa5, 0x7c, 0x6f, 0xa8, 0xd5, 0x2c,
+        ]),
+    ),
+    // Polygon: `0x6941d83e74d3da1c056e34eed97d1fc580ed7f5c`.
+    (
+        137,
+        evm_oracle_word([
+            0x69, 0x41, 0xd8, 0x3e, 0x74, 0xd3, 0xda, 0x1c, 0x05, 0x6e, 0x34, 0xee, 0xd9, 0x7d,
+            0x1f, 0xc5, 0x80, 0xed, 0x7f, 0x5c,
+        ]),
+    ),
+    // Robinhood Chain: `0x00ab70c0a23c3959b9e6c804776c6c27c6a9d7b6`.
+    (
+        4663,
+        evm_oracle_word([
+            0x00, 0xab, 0x70, 0xc0, 0xa2, 0x3c, 0x39, 0x59, 0xb9, 0xe6, 0xc8, 0x04, 0x77, 0x6c,
+            0x6c, 0x27, 0xc6, 0xa9, 0xd7, 0xb6,
+        ]),
+    ),
+    // Base: `0x935a2dd6ae8153f2c71fa8c1942e1fe0b5a82e72`.
+    (
+        8453,
+        evm_oracle_word([
+            0x93, 0x5a, 0x2d, 0xd6, 0xae, 0x81, 0x53, 0xf2, 0xc7, 0x1f, 0xa8, 0xc1, 0x94, 0x2e,
+            0x1f, 0xe0, 0xb5, 0xa8, 0x2e, 0x72,
+        ]),
+    ),
+    // Arbitrum: `0xe1718d27c1abdaa009aa8f4d3bef3afce7d81f80`.
+    (
+        42161,
+        evm_oracle_word([
+            0xe1, 0x71, 0x8d, 0x27, 0xc1, 0xab, 0xda, 0xa0, 0x09, 0xaa, 0x8f, 0x4d, 0x3b, 0xef,
+            0x3a, 0xfc, 0xe7, 0xd8, 0x1f, 0x80,
+        ]),
+    ),
 ];
+
+/// Right-aligns an EVM 20-byte address in a 32-byte word.
+const fn evm_oracle_word(address: [u8; 20]) -> [u8; 32] {
+    let mut word = [0u8; 32];
+    let mut i = 0;
+    while i < 20 {
+        word[12 + i] = address[i];
+        i += 1;
+    }
+    word
+}
+
+/// The pinned `outputs[0].oracle` word for `dest_chain_id`, if the lane serves it.
+pub fn output_oracle(dest_chain_id: u64) -> Option<&'static [u8; 32]> {
+    OUTPUT_ORACLES
+        .iter()
+        .find(|(chain_id, _)| *chain_id == dest_chain_id)
+        .map(|(_, oracle)| oracle)
+}
 
 /// `outputs[0].settler`: `OutputSettlerSimple` `0x75220B76…0068`, left-padded.
 pub const OUTPUT_SETTLER: [u8; 32] = [
@@ -116,8 +192,9 @@ pub fn order_id(order_bytes: &[u8]) -> [u8; 32] {
 /// destination while the commitment can describe just one, so it is refused
 /// rather than partially bound. A non-empty `callback_data` is refused for
 /// the same reason — it is a destination call this intent never authorized.
-/// The input oracle, output oracle and output settler must be the pinned
-/// production words, and the context empty or the exclusive-filler shape.
+/// The input oracle, the output oracle of the destination chain and the output
+/// settler must be the pinned production words, and the context empty or the
+/// exclusive-filler shape.
 pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
     let (discriminator, order_bytes) = inner_data
         .split_first_chunk::<8>()
@@ -146,14 +223,16 @@ pub fn parse_order(inner_data: &[u8]) -> Result<OpenOrder, ProgramError> {
     }
 
     // The destination-side trust roots: the oracle that proves the fill and
-    // the settler that pays it.
-    if take::<32>(order_bytes, &mut cursor)? != OUTPUT_ORACLE {
-        return Err(IntentSolverError::CarrierDataMismatch.into());
-    }
+    // the settler that pays it. The oracle is pinned per destination chain, so
+    // its word is compared once the chain that follows it is read.
+    let output_oracle_word = take::<32>(order_bytes, &mut cursor)?;
     if take::<32>(order_bytes, &mut cursor)? != OUTPUT_SETTLER {
         return Err(IntentSolverError::CarrierDataMismatch.into());
     }
     let dest_chain_id = u64::from_be_bytes(read_u256_be_low(order_bytes, &mut cursor)?);
+    if output_oracle(dest_chain_id) != Some(&output_oracle_word) {
+        return Err(IntentSolverError::CarrierDataMismatch.into());
+    }
     let dest_token = take::<32>(order_bytes, &mut cursor)?;
     let output_amount = u128::from_be_bytes(read_u256_be_low(order_bytes, &mut cursor)?);
     let recipient = take::<32>(order_bytes, &mut cursor)?;
@@ -274,7 +353,8 @@ mod tests {
     /// The `open` instruction data of a live sponsored PDA-source route
     /// (20 USDC Solana → Base USDC, `fromAddress` = off-curve PDA,
     /// `svmSponsor` = executor), captured from `li.quest` on 2026-09-16 and
-    /// byte-identical in shape to the mainnet `open` at slot 447542629.
+    /// byte-identical in shape to the mainnet `open` at slot 447542629. Its two
+    /// oracle fields are rewritten to the Wormhole pair (see the fixtures README).
     ///
     /// Decoding the real bytes — rather than a hand-assembled lookalike — is
     /// what makes these tests evidence: if the carrier changes its layout, the
@@ -534,6 +614,104 @@ mod tests {
                 parse_order(&data).unwrap_err(),
                 IntentSolverError::CarrierDataMismatch.into(),
                 "offset {offset}"
+            );
+        }
+    }
+
+    /// Rewrites the captured order to deliver on `chain_id` and name `oracle`
+    /// (a 20-byte EVM address, as hex) as `outputs[0].oracle`.
+    fn order_to(chain_id: u64, oracle: &str) -> Vec<u8> {
+        let mut data = fixture_open();
+        data[156..168].fill(0);
+        for (i, byte) in data[168..188].iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&oracle[2 * i..2 * i + 2], 16).unwrap();
+        }
+        // `outputs[0].chain_id` is the third word of the output, big-endian.
+        data[220..244].fill(0);
+        data[244..252].copy_from_slice(&chain_id.to_be_bytes());
+        data
+    }
+
+    /// LiFi's Wormhole oracle on each destination the lane serves, written out
+    /// again here so a wrong byte in the pinned table fails a test.
+    const WORMHOLE_ORACLES: [(u64, &str); 7] = [
+        (1, "940a87f18ceb24e58c447851cbb3a57c6fa8d52c"),
+        (10, "0068f705f4b6739671021c60104239cf94b2c75e"),
+        (56, "940a87f18ceb24e58c447851cbb3a57c6fa8d52c"),
+        (137, "6941d83e74d3da1c056e34eed97d1fc580ed7f5c"),
+        (4663, "00ab70c0a23c3959b9e6c804776c6c27c6a9d7b6"),
+        (8453, "935a2dd6ae8153f2c71fa8c1942e1fe0b5a82e72"),
+        (42161, "e1718d27c1abdaa009aa8f4d3bef3afce7d81f80"),
+    ];
+
+    #[test]
+    fn accepts_the_wormhole_oracle_of_each_served_destination() {
+        assert_eq!(OUTPUT_ORACLES.len(), WORMHOLE_ORACLES.len());
+        for (chain_id, oracle) in WORMHOLE_ORACLES {
+            let order = parse_order(&order_to(chain_id, oracle)).unwrap();
+            assert_eq!(order.terms.dest_chain_id, chain_id);
+        }
+    }
+
+    /// The oracle is pinned to the destination: another chain's oracle is refused.
+    #[test]
+    fn refuses_the_oracle_of_another_destination() {
+        for (chain_id, _) in WORMHOLE_ORACLES {
+            for (other_chain, oracle) in WORMHOLE_ORACLES {
+                // Ethereum and BNB Chain share one oracle address.
+                let own = WORMHOLE_ORACLES
+                    .iter()
+                    .find(|(c, _)| *c == chain_id)
+                    .unwrap()
+                    .1;
+                if other_chain == chain_id || oracle == own {
+                    continue;
+                }
+                assert_eq!(
+                    parse_order(&order_to(chain_id, oracle)).unwrap_err(),
+                    IntentSolverError::CarrierDataMismatch.into(),
+                    "{chain_id} with the oracle of {other_chain}"
+                );
+            }
+        }
+    }
+
+    /// A destination outside the table has no pinned oracle, whichever one the
+    /// order names: HyperEVM with LiFi's oracle there, Pharos with Base's.
+    #[test]
+    fn refuses_a_destination_without_a_pinned_oracle() {
+        for (chain_id, oracle) in [
+            (999u64, "3e81fdc6afd40a08d867c7d74ce31876f0dde590"),
+            (1672, "935a2dd6ae8153f2c71fa8c1942e1fe0b5a82e72"),
+        ] {
+            assert_eq!(
+                parse_order(&order_to(chain_id, oracle)).unwrap_err(),
+                IntentSolverError::CarrierDataMismatch.into(),
+                "chain {chain_id}"
+            );
+        }
+    }
+
+    /// The Polymer pair this lane pinned before is refused, whole or in part.
+    #[test]
+    fn refuses_the_retired_polymer_pair() {
+        const POLYMER_STATE: [u8; 32] = [
+            0x2e, 0xe0, 0x88, 0xac, 0xe4, 0xac, 0x03, 0x0d, 0x22, 0x66, 0xe5, 0x0d, 0x82, 0x9f,
+            0xee, 0xac, 0x73, 0xd1, 0xac, 0xb1, 0x3e, 0x58, 0x25, 0xef, 0x83, 0x5d, 0x6f, 0x33,
+            0x18, 0x80, 0x47, 0x96,
+        ];
+        const POLYMER_EVM_ORACLE: &str = "008c3800f3ad9b3b662d002e90cc00000000ee17";
+
+        let mut input_only = fixture_open();
+        input_only[80..112].copy_from_slice(&POLYMER_STATE);
+        let output_only = order_to(8453, POLYMER_EVM_ORACLE);
+        let mut both = output_only.clone();
+        both[80..112].copy_from_slice(&POLYMER_STATE);
+
+        for data in [input_only, output_only, both] {
+            assert_eq!(
+                parse_order(&data).unwrap_err(),
+                IntentSolverError::CarrierDataMismatch.into()
             );
         }
     }
