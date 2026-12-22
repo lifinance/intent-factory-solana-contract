@@ -9,7 +9,7 @@
 set -euo pipefail
 
 PROGRAM_ID=LiFiRp8RM7nJUZyUYC9FPPpDr7sAy5XPfBN6ABzBgT7
-PINNED=c096bc41fb864a72278a999be8d7c371cfcc851d9187b9c70a8ea144bca77da1
+PINNED=0ff71fad56bf32707307ca8620e21191c13942c7a9cf22f4a64da596b52503ff
 FIXTURE="$(dirname "$0")/../tests/fixtures/lifi_intents_settler.so"
 TMP="$(mktemp -t lifi_intents_settler.XXXXXX.so)"
 trap 'rm -f "$TMP"' EXIT

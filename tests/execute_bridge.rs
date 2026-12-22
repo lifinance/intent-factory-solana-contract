@@ -330,20 +330,20 @@ fn transfer_leg(scenario: &Scenario, amount: u64, to: Pubkey) -> (Vec<u8>, Vec<A
 // Fixture provenance
 // ---------------------------------------------------------------------------
 
-/// The settler is upgradeable, so the program these tests prove things against
-/// can change upstream. Pinning its bytes means a swapped fixture is a failure
+/// The settler was upgradeable when these tests were written and is frozen now
+/// (no upgrade authority). Pinning its bytes means a swapped fixture is a failure
 /// here rather than a silent change of what "tested against the real carrier"
 /// means. See `scripts/dump-settler.sh`.
 #[test]
 fn settler_elf_sha256_is_pinned() {
     use sha2::{Digest, Sha256};
     let expected: [u8; 32] = [
-        0xc0, 0x96, 0xbc, 0x41, 0xfb, 0x86, 0x4a, 0x72, 0x27, 0x8a, 0x99, 0x9b, 0xe8, 0xd7, 0xc3,
-        0x71, 0xcf, 0xcc, 0x85, 0x1d, 0x91, 0x87, 0xb9, 0xc7, 0x0a, 0x8e, 0xa1, 0x44, 0xbc, 0xa7,
-        0x7d, 0xa1,
+        0x0f, 0xf7, 0x1f, 0xad, 0x56, 0xbf, 0x32, 0x70, 0x73, 0x07, 0xca, 0x86, 0x20, 0xe2, 0x11,
+        0x91, 0xc1, 0x39, 0x42, 0xc7, 0xa9, 0xcf, 0x22, 0xf4, 0xa6, 0x4d, 0xa5, 0x96, 0xb5, 0x25,
+        0x03, 0xff,
     ];
     assert_eq!(&Sha256::digest(SETTLER_ELF)[..], &expected[..]);
-    assert_eq!(SETTLER_ELF.len(), 480_792);
+    assert_eq!(SETTLER_ELF.len(), 508_368);
 }
 
 /// Closes the gap between "an order this harness encoded" and "an order LiFi's
@@ -1110,6 +1110,74 @@ fn refuses_an_order_naming_another_trust_root() {
     refuses(|params| params.input_oracle = Pubkey::new_unique());
     refuses(|params| params.outputs[0].oracle = [0xEE; 32]);
     refuses(|params| params.outputs[0].settler = [0xEE; 32]);
+}
+
+/// LiFi's Wormhole oracle on Arbitrum, the destination the cases below move to.
+const ARBITRUM_WORMHOLE_ORACLE: [u8; 20] = [
+    0xe1, 0x71, 0x8d, 0x27, 0xc1, 0xab, 0xda, 0xa0, 0x09, 0xaa, 0x8f, 0x4d, 0x3b, 0xef, 0x3a, 0xfc,
+    0xe7, 0xd8, 0x1f, 0x80,
+];
+
+/// The captured route moved to `chain_id`, on both sides: the address commits to
+/// it and the order delivers there. Only the order's oracle is left to the test.
+fn scenario_to(chain_id: u64, oracle: Option<[u8; 32]>) -> Scenario {
+    let mut scenario = Scenario::new();
+    let mut terms =
+        OpenParams::captured(Pubkey::default(), scenario.mint, scenario.input_amount).terms();
+    terms.dest_chain_id = chain_id;
+    scenario.committed_terms = Some(terms);
+    scenario.order_tweak = Some(Box::new(move |params| {
+        params.outputs[0].chain_id = be_u256(chain_id);
+        if let Some(oracle) = oracle {
+            params.outputs[0].oracle = oracle;
+        }
+    }));
+    scenario
+}
+
+/// The output oracle is pinned per destination, so a route to another served
+/// chain executes when its order names that chain's oracle.
+#[test]
+fn executes_to_another_destination_with_that_chains_oracle() {
+    let scenario = scenario_to(42161, Some(evm_word(ARBITRUM_WORMHOLE_ORACLE)));
+    let (mollusk, ix, accounts, _, _) = scenario.build();
+    mollusk.process_and_validate_instruction(&ix, &accounts, &[Check::success()]);
+}
+
+/// …and is refused when it names the oracle of the chain it does not deliver to.
+#[test]
+fn refuses_an_order_naming_another_destinations_oracle() {
+    scenario_to(42161, None).expect_err(IntentSolverError::CarrierDataMismatch);
+}
+
+/// A destination outside the pinned table is refused whichever oracle is named.
+#[test]
+fn refuses_a_destination_without_a_pinned_oracle() {
+    scenario_to(999, None).expect_err(IntentSolverError::CarrierDataMismatch);
+    scenario_to(999, Some(evm_word(ARBITRUM_WORMHOLE_ORACLE)))
+        .expect_err(IntentSolverError::CarrierDataMismatch);
+}
+
+/// The Polymer pair pinned before the Wormhole one is refused, whole or in part.
+#[test]
+fn refuses_the_retired_polymer_pair() {
+    const POLYMER_STATE: Pubkey =
+        solana_pubkey::pubkey!("49zLKETMq34CUC2E2wL1xvv6uN2AUgyhjVX221mjE3Rw");
+    const POLYMER_EVM_ORACLE: [u8; 20] = [
+        0x00, 0x8c, 0x38, 0x00, 0xf3, 0xad, 0x9b, 0x3b, 0x66, 0x2d, 0x00, 0x2e, 0x90, 0xcc, 0x00,
+        0x00, 0x00, 0x00, 0xee, 0x17,
+    ];
+    fn refuses(tweak: impl Fn(&mut OpenParams) + 'static) {
+        let mut scenario = Scenario::new();
+        scenario.order_tweak = Some(Box::new(tweak));
+        scenario.expect_err(IntentSolverError::CarrierDataMismatch);
+    }
+    refuses(|params| params.input_oracle = POLYMER_STATE);
+    refuses(|params| params.outputs[0].oracle = evm_word(POLYMER_EVM_ORACLE));
+    refuses(|params| {
+        params.input_oracle = POLYMER_STATE;
+        params.outputs[0].oracle = evm_word(POLYMER_EVM_ORACLE);
+    });
 }
 
 /// `outputs[0].context` must be empty or the 37-byte exclusive-filler shape.
